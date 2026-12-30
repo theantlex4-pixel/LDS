@@ -17,6 +17,7 @@ import {
   sampleEdge,
 } from './data/mineMap';
 import { MineGameEngine } from './engine';
+import { SpriteKey, getSprite, preloadSprites } from './spriteAtlas';
 
 export interface CameraState {
   x: number; // isometric canvas center X
@@ -106,6 +107,67 @@ export class IsometricMineRenderer {
 
     this.bakeIsoWorld();
     this.initDust();
+    preloadSprites();
+  }
+
+  private drawIsoSprite(
+    ctx: CanvasRenderingContext2D,
+    wx: number,
+    wy: number,
+    z: number,
+    key: SpriteKey,
+    drawW: number,
+    flipX: boolean,
+    opts?: { alpha?: number; shadowRx?: number; shadowRy?: number; anchorY?: number; hoverColor?: string }
+  ): boolean {
+    const img = getSprite(key);
+    if (!img) return false;
+    const p = iso(wx, wy, z);
+    const drawH = drawW * (img.naturalHeight / img.naturalWidth);
+    const anchorY = opts?.anchorY ?? 0.68;
+
+    // Miękki eliptyczny cień kontaktowy na spągu
+    if (opts?.shadowRx !== 0) {
+      const pSh = iso(wx, wy, 0);
+      ctx.save();
+      ctx.fillStyle = 'rgba(4, 6, 10, 0.56)';
+      ctx.beginPath();
+      ctx.ellipse(
+        pSh.x,
+        pSh.y + 1,
+        opts?.shadowRx ?? drawW * 0.36,
+        opts?.shadowRy ?? drawW * 0.17,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(Math.round(p.x), Math.round(p.y));
+    if (opts?.alpha !== undefined) ctx.globalAlpha = opts.alpha;
+    if (flipX) ctx.scale(-1, 1);
+    ctx.drawImage(
+      img,
+      Math.round(-drawW * 0.5),
+      Math.round(-drawH * anchorY),
+      Math.round(drawW),
+      Math.round(drawH)
+    );
+    if (opts?.hoverColor) {
+      ctx.strokeStyle = opts.hoverColor;
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(
+        Math.round(-drawW * 0.48),
+        Math.round(-drawH * anchorY),
+        Math.round(drawW * 0.96),
+        Math.round(drawH * 0.96)
+      );
+    }
+    ctx.restore();
+    return true;
   }
 
   private initDust(): void {
@@ -1543,44 +1605,52 @@ export class IsometricMineRenderer {
     const m = engine.wywrotMachine;
     const cx = 722;
     const cy = 835;
-    const main =
-      m.machineKind === 'loader'
-        ? '#eab308'
-        : m.machineKind === 'haul_truck'
-        ? '#d97706'
-        : '#f59e0b';
-    // Koła gdy jeszcze nie ściągnięte
-    if (m.tiresRemaining > 0) {
-      for (const [ox, oy] of [
-        [-12, -10],
-        [12, -10],
-        [-12, 10],
-        [12, 10],
-      ]) {
-        this.drawIsoBox(ctx, cx + ox, cy + oy, 0, 8, 5, 6, 0, {
-          top: '#292524',
-          left: '#1c1917',
-          right: '#0c0a09',
+    const sprKey: SpriteKey = m.machineKind === 'loader' ? 'machine_lk' : 'machine_truck';
+    if (!this.drawIsoSprite(ctx, cx, cy, 0, sprKey, 52, false, { shadowRx: 20, shadowRy: 10 })) {
+      const main =
+        m.machineKind === 'loader'
+          ? '#eab308'
+          : m.machineKind === 'haul_truck'
+          ? '#d97706'
+          : '#f59e0b';
+      if (m.tiresRemaining > 0) {
+        for (const [ox, oy] of [
+          [-12, -10],
+          [12, -10],
+          [-12, 10],
+          [12, 10],
+        ]) {
+          this.drawIsoBox(ctx, cx + ox, cy + oy, 0, 8, 5, 6, 0, {
+            top: '#292524',
+            left: '#1c1917',
+            right: '#0c0a09',
+          });
+        }
+      }
+      this.drawIsoBox(ctx, cx, cy, 3, 36, 18, 10, 0, {
+        top: main,
+        left: shadeHex(main, 0.85),
+        right: shadeHex(main, 0.65),
+        outline: '#090c11',
+        highlight: '#fef08a',
+      });
+      if (m.machineKind === 'loader') {
+        this.drawIsoBox(ctx, cx - 22, cy, 2, 9, 18, 7, 0, {
+          top: '#64748b',
+          left: '#475569',
+          right: '#334155',
+          outline: '#090c11',
         });
       }
     }
-    this.drawIsoBox(ctx, cx, cy, 3, 36, 18, 10, 0, {
-      top: main,
-      left: shadeHex(main, 0.85),
-      right: shadeHex(main, 0.65),
-      outline: '#090c11',
-      highlight: '#fef08a',
-    });
-    if (m.machineKind === 'loader') {
-      this.drawIsoBox(ctx, cx - 22, cy, 2, 9, 18, 7, 0, {
-        top: '#64748b',
-        left: '#475569',
-        right: '#334155',
-        outline: '#090c11',
-      });
+    // Błysk cięcia palnikiem podczas rozbiórki
+    if (m.stage === 'CUTTING' && Math.floor(engine.time * 8) % 2 === 0) {
+      const cutP = iso(cx - 8 + (m.progress / 100) * 16, cy, 9);
+      ctx.fillStyle = '#fde047';
+      ctx.fillRect(Math.round(cutP.x - 1.5), Math.round(cutP.y - 1.5), 3, 3);
     }
     // Pasek postępu nad maszyną
-    const pTop = iso(cx, cy, 22);
+    const pTop = iso(cx, cy, 24);
     ctx.fillStyle = '#090c11';
     ctx.fillRect(Math.round(pTop.x - 16), Math.round(pTop.y - 3), 32, 4);
     ctx.fillStyle = m.stage === 'WAIT_FLATBED' ? '#ef4444' : '#38bdf8';
@@ -1689,29 +1759,30 @@ export class IsometricMineRenderer {
       );
     }
 
-    // Podwozie paliwiaka
-    this.drawIsoBox(ctx, st.truckX, st.truckY, 1.5, 50, 19, 5, ang, {
-      top: '#334155',
-      left: '#1e293b',
-      right: '#0f172a',
-      outline: '#090c11',
-    });
-    // Zbiornik paliwa z tyłu
-    this.drawIsoCylinder(ctx, st.truckX - c * 9, st.truckY - s * 9, 5, 29, 7.2, ang, {
-      main: '#f59e0b',
-      dark: '#b45309',
-      light: '#fde68a',
-      end: '#1e293b',
-      band: '#1e293b',
-    });
-    // Kabina z przodu
-    this.drawIsoBox(ctx, st.truckX + c * 15, st.truckY + s * 15, 6, 14, 17, 11, ang, {
-      top: '#facc15',
-      left: '#eab308',
-      right: '#a16207',
-      outline: '#090c11',
-      highlight: '#fef9c3',
-    });
+    const flipFuel = Math.abs(Math.sin(ang)) > Math.abs(Math.cos(ang)) ? false : true;
+    if (!this.drawIsoSprite(ctx, st.truckX, st.truckY, 0, 'machine_paliwiak', 66, flipFuel, { shadowRx: 24, shadowRy: 11 })) {
+      // Fallback 3D gdy sprite jeszcze się ładuje
+      this.drawIsoBox(ctx, st.truckX, st.truckY, 1.5, 50, 19, 5, ang, {
+        top: '#334155',
+        left: '#1e293b',
+        right: '#0f172a',
+        outline: '#090c11',
+      });
+      this.drawIsoCylinder(ctx, st.truckX - c * 9, st.truckY - s * 9, 5, 29, 7.2, ang, {
+        main: '#f59e0b',
+        dark: '#b45309',
+        light: '#fde68a',
+        end: '#1e293b',
+        band: '#1e293b',
+      });
+      this.drawIsoBox(ctx, st.truckX + c * 15, st.truckY + s * 15, 6, 14, 17, 11, ang, {
+        top: '#facc15',
+        left: '#eab308',
+        right: '#a16207',
+        outline: '#090c11',
+        highlight: '#fef9c3',
+      });
+    }
     if (st.phase === 'FUELING') {
       const top = iso(st.truckX, st.truckY, 26);
       ctx.fillStyle = '#090c11';
@@ -1744,30 +1815,35 @@ export class IsometricMineRenderer {
     const kc = engine.kCrane;
     const c = Math.cos(pos.rot);
     const s = Math.sin(pos.rot);
+    const onApproachHoriz = Math.abs(c) >= Math.abs(s);
 
     if (kc.vehicleType === 'loader') {
-      // Ładowarka łyżkowa ŁK 3D
-      this.drawIsoBox(ctx, pos.x - c * 8, pos.y - s * 8, 2, 16, 15, 9, pos.rot, {
-        top: '#eab308',
-        left: '#ca8a04',
-        right: '#92400e',
-        outline: '#090c11',
-      });
-      this.drawIsoBox(ctx, pos.x + c * 6, pos.y + s * 6, 2, 13, 15, 11, pos.rot, {
-        top: '#facc15',
-        left: '#eab308',
-        right: '#a16207',
-        outline: '#090c11',
-      });
-      // Duża łyżka z przodu (pod suwnicą!)
-      this.drawIsoBox(ctx, pos.x + c * 17, pos.y + s * 17, 1, 9, 19, 6, pos.rot, {
-        top: '#94a3b8',
-        left: '#64748b',
-        right: '#334155',
-        outline: '#090c11',
-      });
+      // Na dojeździe z lewej (↘) -> machine_lk; podczas jazdy w górę pod suwnicę (↗) -> machine_lk_back (łyżką pod suwnicę!)
+      const key: SpriteKey = onApproachHoriz ? 'machine_lk' : 'machine_lk_back';
+      const flip = onApproachHoriz ? c < 0 : false;
+      const drew = this.drawIsoSprite(ctx, pos.x, pos.y, 0, key, 50, flip, { shadowRx: 18, shadowRy: 9 });
+      if (!drew) {
+        this.drawIsoBox(ctx, pos.x - c * 8, pos.y - s * 8, 2, 16, 15, 9, pos.rot, {
+          top: '#eab308',
+          left: '#ca8a04',
+          right: '#92400e',
+          outline: '#090c11',
+        });
+        this.drawIsoBox(ctx, pos.x + c * 6, pos.y + s * 6, 2, 13, 15, 11, pos.rot, {
+          top: '#facc15',
+          left: '#eab308',
+          right: '#a16207',
+          outline: '#090c11',
+        });
+        this.drawIsoBox(ctx, pos.x + c * 17, pos.y + s * 17, 1, 9, 19, 6, pos.rot, {
+          top: '#94a3b8',
+          left: '#64748b',
+          right: '#334155',
+          outline: '#090c11',
+        });
+      }
       if (kc.phase === 'LEAVING' || kc.progress > 55) {
-        this.drawIsoBox(ctx, pos.x + c * 17, pos.y + s * 17, 5, 6, 13, 4, pos.rot, {
+        this.drawIsoBox(ctx, pos.x + c * 14, pos.y + s * 14, 7, 6, 12, 4, pos.rot, {
           top: CARGO_CATALOG[kc.cargoWanted].color,
           left: shadeHex(CARGO_CATALOG[kc.cargoWanted].color, 0.8),
           right: shadeHex(CARGO_CATALOG[kc.cargoWanted].color, 0.62),
@@ -1775,20 +1851,24 @@ export class IsometricMineRenderer {
       }
     } else {
       // Wóz oddziałowy cofający paką na wstecznym pod suwnicę K
-      this.drawIsoBox(ctx, pos.x - c * 8, pos.y - s * 8, 2, 22, 16, 8, pos.rot, {
-        top: '#475569',
-        left: '#334155',
-        right: '#1e293b',
-        outline: '#090c11',
-      });
-      this.drawIsoBox(ctx, pos.x + c * 10, pos.y + s * 10, 2, 13, 16, 11, pos.rot, {
-        top: '#facc15',
-        left: '#eab308',
-        right: '#a16207',
-        outline: '#090c11',
-      });
+      const flip = onApproachHoriz ? c < 0 : true;
+      const drew = this.drawIsoSprite(ctx, pos.x, pos.y, 0, 'machine_truck', 52, flip, { shadowRx: 19, shadowRy: 9 });
+      if (!drew) {
+        this.drawIsoBox(ctx, pos.x - c * 8, pos.y - s * 8, 2, 22, 16, 8, pos.rot, {
+          top: '#475569',
+          left: '#334155',
+          right: '#1e293b',
+          outline: '#090c11',
+        });
+        this.drawIsoBox(ctx, pos.x + c * 10, pos.y + s * 10, 2, 13, 16, 11, pos.rot, {
+          top: '#facc15',
+          left: '#eab308',
+          right: '#a16207',
+          outline: '#090c11',
+        });
+      }
       if (kc.phase === 'LEAVING' || kc.progress > 55) {
-        this.drawIsoBox(ctx, pos.x - c * 8, pos.y - s * 8, 8, 16, 12, 4, pos.rot, {
+        this.drawIsoBox(ctx, pos.x - c * 6, pos.y - s * 6, 9, 14, 10, 4, pos.rot, {
           top: CARGO_CATALOG[kc.cargoWanted].color,
           left: shadeHex(CARGO_CATALOG[kc.cargoWanted].color, 0.8),
           right: shadeHex(CARGO_CATALOG[kc.cargoWanted].color, 0.62),
@@ -1863,25 +1943,28 @@ export class IsometricMineRenderer {
   ): void {
     const c = Math.cos(pos.rot);
     const s = Math.sin(pos.rot);
-    this.drawIsoBox(ctx, pos.x, pos.y, 1.5, 32, 15, 5, pos.rot, {
-      top: '#475569',
-      left: '#334155',
-      right: '#1e293b',
-      outline: '#090c11',
-    });
-    this.drawIsoBox(ctx, pos.x + c * 8, pos.y + s * 8, 6, 13, 14, 8, pos.rot, {
-      top: '#94a3b8',
-      left: '#64748b',
-      right: '#475569',
-      outline: '#090c11',
-    });
-    if (engine.fRampLand.phase === 'LEAVING') {
-      this.drawIsoBox(ctx, pos.x - c * 7, pos.y - s * 7, 6, 12, 11, 7, pos.rot, {
-        top: '#3b82f6',
-        left: '#2563eb',
-        right: '#1d4ed8',
+    const flip = Math.abs(c) >= Math.abs(s) ? c < 0 : s > 0;
+    if (!this.drawIsoSprite(ctx, pos.x, pos.y, 0, 'machine_land', 44, flip, { shadowRx: 15, shadowRy: 8 })) {
+      this.drawIsoBox(ctx, pos.x, pos.y, 1.5, 32, 15, 5, pos.rot, {
+        top: '#475569',
+        left: '#334155',
+        right: '#1e293b',
         outline: '#090c11',
       });
+      this.drawIsoBox(ctx, pos.x + c * 8, pos.y + s * 8, 6, 13, 14, 8, pos.rot, {
+        top: '#94a3b8',
+        left: '#64748b',
+        right: '#475569',
+        outline: '#090c11',
+      });
+      if (engine.fRampLand.phase === 'LEAVING') {
+        this.drawIsoBox(ctx, pos.x - c * 7, pos.y - s * 7, 6, 12, 11, 7, pos.rot, {
+          top: '#3b82f6',
+          left: '#2563eb',
+          right: '#1d4ed8',
+          outline: '#090c11',
+        });
+      }
     }
   }
 
@@ -1914,108 +1997,116 @@ export class IsometricMineRenderer {
     const ang = car.angle;
     const c = Math.cos(ang);
     const s = Math.sin(ang);
+    const flipX = Math.abs(s) > Math.abs(c); // poziome tory -> SE (false), pionowe -> SW (true)
 
-    // Podwozie wagonu 3D
-    this.drawIsoBox(ctx, cx, cy, 0.8, 22, 11, 3.2, ang, {
-      top: '#475569',
-      left: '#292524',
-      right: '#1c1917',
-      outline,
+    let spriteKey: SpriteKey = 'car_flatbed_cargo';
+    let drawW = 40;
+    let alpha = 1;
+    if (car.cargo === 'PALIWO_PELNE') {
+      spriteKey = 'car_tanker';
+    } else if (car.cargo === 'PALIWO_PUSTE') {
+      spriteKey = 'car_tanker';
+      alpha = 0.72;
+    } else if (car.cargo === 'OLEJ_SILNIKOWY' || car.cargo === 'OLEJ_HV') {
+      spriteKey = 'car_tanker_oil';
+    } else if (car.cargo === 'KONTENER_F' || car.cargo === 'MW' || car.cargo === 'LADUNEK_P') {
+      spriteKey = 'car_container';
+    } else if (
+      car.cargo === 'WOZ_RZAPIE_PELNY' ||
+      car.cargo === 'ZWIR' ||
+      car.cargo === 'PIACH' ||
+      car.cargo === 'OBUDOWY'
+    ) {
+      spriteKey = 'car_minecar';
+    } else if (car.cargo === 'WOZ_RZAPIE_PUSTY') {
+      spriteKey = 'car_minecar';
+      alpha = 0.72;
+    } else if (def.visual === 'timber') {
+      spriteKey = 'car_timber';
+      if (car.cargo === 'STOJAKI' || car.cargo === 'RURY_GW') drawW = 46;
+    } else if (car.cargo === 'PUSTY') {
+      spriteKey = 'car_flatbed_empty';
+    }
+
+    const drewSprite = this.drawIsoSprite(ctx, cx, cy, 0, spriteKey, drawW, flipX, {
+      alpha,
+      shadowRx: drawW * 0.36,
+      shadowRy: drawW * 0.16,
+      hoverColor: isHover ? '#fef08a' : car.coupledToLoco ? '#fbbf24' : undefined,
     });
 
-    if (def.visual === 'tanker') {
-      const empty = car.cargo === 'PALIWO_PUSTE';
-      this.drawIsoCylinder(ctx, cx, cy, 3.2, 20, 4.9, ang, {
-        main: empty ? '#64748b' : def.color,
-        dark: shadeHex(empty ? '#475569' : def.color, 0.72),
-        light: empty ? '#94a3b8' : def.accent,
-        end: '#1e293b',
-        band: '#0f172a',
-      });
-    } else if (def.visual === 'container') {
-      this.drawIsoBox(ctx, cx, cy, 4, 21, 10.5, 9.5, ang, {
-        top: def.accent,
-        left: def.color,
-        right: shadeHex(def.color, 0.74),
-        outline,
-        highlight: 'rgba(255,255,255,0.28)',
-      });
-      if (car.cargo === 'MW') {
-        const p = iso(cx, cy, 14.5);
-        ctx.font = 'bold 6px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#fef08a';
-        ctx.fillText('MW', p.x, p.y);
-      }
-    } else if (def.visual === 'minecar') {
-      const empty = car.cargo === 'PUSTY' || car.cargo === 'WOZ_RZAPIE_PUSTY';
-      this.drawIsoBox(ctx, cx, cy, 4, 19, 10.5, 6.2, ang, {
-        top: empty ? '#1e293b' : def.color,
-        left: '#475569',
-        right: '#334155',
+    if (!drewSprite) {
+      // Fallback 3D dopóki PNG się ładuje
+      this.drawIsoBox(ctx, cx, cy, 0.8, 22, 11, 3.2, ang, {
+        top: '#475569',
+        left: '#292524',
+        right: '#1c1917',
         outline,
       });
-      if (!empty) {
-        this.drawIsoBox(ctx, cx, cy, 9.5, 14, 8, 2.8, ang, {
+      if (def.visual === 'tanker') {
+        const empty = car.cargo === 'PALIWO_PUSTE';
+        this.drawIsoCylinder(ctx, cx, cy, 3.2, 20, 4.9, ang, {
+          main: empty ? '#64748b' : def.color,
+          dark: shadeHex(empty ? '#475569' : def.color, 0.72),
+          light: empty ? '#94a3b8' : def.accent,
+          end: '#1e293b',
+          band: '#0f172a',
+        });
+      } else if (def.visual === 'container') {
+        this.drawIsoBox(ctx, cx, cy, 4, 21, 10.5, 9.5, ang, {
           top: def.accent,
           left: def.color,
-          right: shadeHex(def.color, 0.78),
+          right: shadeHex(def.color, 0.74),
+          outline,
+          highlight: 'rgba(255,255,255,0.28)',
         });
-      }
-    } else if (def.visual === 'timber') {
-      // Drzewiarka z kłonicami i długim ładunkiem (stojaki / rury wystają poza obrys!)
-      const isLong = car.cargo === 'STOJAKI' || car.cargo === 'RURY_GW';
-      const loadLen = isLong ? 28 : 21;
-      for (const off of [-6, 0, 6]) {
-        this.drawIsoBox(ctx, cx + c * off, cy + s * off, 4, loadLen, 2.6, 3.2, ang, {
+      } else if (def.visual === 'minecar') {
+        const empty = car.cargo === 'PUSTY' || car.cargo === 'WOZ_RZAPIE_PUSTY';
+        this.drawIsoBox(ctx, cx, cy, 4, 19, 10.5, 6.2, ang, {
+          top: empty ? '#1e293b' : def.color,
+          left: '#475569',
+          right: '#334155',
+          outline,
+        });
+      } else if (def.visual === 'timber') {
+        const isLong = car.cargo === 'STOJAKI' || car.cargo === 'RURY_GW';
+        this.drawIsoBox(ctx, cx, cy, 4, isLong ? 28 : 21, 7, 3.5, ang, {
           top: def.accent,
           left: def.color,
           right: shadeHex(def.color, 0.7),
           outline: '#090c11',
         });
+      } else if (car.cargo !== 'PUSTY') {
+        this.drawIsoBox(ctx, cx, cy, 4, 17, 8.5, 5.2, ang, {
+          top: def.accent,
+          left: def.color,
+          right: shadeHex(def.color, 0.74),
+          outline: '#090c11',
+        });
       }
-      // Kłonice stalowe
-      for (const ox of [-7, 7]) {
-        for (const oy of [-5.2, 5.2]) {
-          this.drawIsoBox(
-            ctx,
-            cx + ox * c - oy * s,
-            cy + ox * s + oy * c,
-            4,
-            1.4,
-            1.4,
-            8.5,
-            ang,
-            { top: '#94a3b8', left: '#475569', right: '#334155' }
-          );
-        }
-      }
-    } else {
-      // Platforma (flatbed) z paletami / oponami / obudowami
-      if (car.cargo !== 'PUSTY') {
-        if (car.cargo === 'KOSTKA_BETON' || car.cargo === 'ZAPRAWA' || car.cargo === 'KLEJ') {
-          for (const ox of [-6, 0, 6]) {
-            this.drawIsoBox(ctx, cx + c * ox, cy + s * ox, 4, 4.8, 8.2, 5.5, ang, {
-              top: def.accent,
-              left: def.color,
-              right: shadeHex(def.color, 0.74),
-              outline: '#090c11',
-            });
-          }
-        } else {
-          this.drawIsoBox(ctx, cx, cy, 4, 17, 8.5, 5.2, ang, {
-            top: def.accent,
-            left: def.color,
-            right: shadeHex(def.color, 0.74),
-            outline: '#090c11',
-          });
-        }
-      }
+    }
+
+    if (car.cargo === 'MW') {
+      const p = iso(cx, cy, 17);
+      ctx.font = 'bold 6.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#991b1b';
+      ctx.fillRect(Math.round(p.x - 8), Math.round(p.y - 4), 16, 8);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText('MW', Math.round(p.x), Math.round(p.y + 2));
+    } else if (car.cargo === 'PALIWO_PUSTE') {
+      const p = iso(cx, cy, 17);
+      ctx.font = 'bold 6px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.fillRect(Math.round(p.x - 12), Math.round(p.y - 4), 24, 7);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText('PUSTY', Math.round(p.x), Math.round(p.y + 1.5));
     }
 
     // Mała etykieta oddziału nad wagonem
     if (car.department) {
-      const p = iso(cx, cy, 17);
+      const p = iso(cx, cy, 19);
       ctx.font = 'bold 6.5px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = 'rgba(9, 12, 17, 0.88)';
@@ -2025,7 +2116,7 @@ export class IsometricMineRenderer {
     }
 
     if (car.damagedLoad && Math.floor(engine.time * 4) % 2 === 0) {
-      const p = iso(cx, cy, 15);
+      const p = iso(cx, cy, 16);
       ctx.fillStyle = '#ef4444';
       ctx.fillRect(Math.round(p.x - 2), Math.round(p.y - 2), 4, 4);
     }
@@ -2033,105 +2124,60 @@ export class IsometricMineRenderer {
 
   private drawIsoLocomotive(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
     const l = engine.loco;
-    const scale = 1.18; // lekko powiększona żółta LDS!
+    const scale = 1.18;
     const ang = l.angle + (l.derailed ? 0.25 : 0);
     const c = Math.cos(ang);
     const s = Math.sin(ang);
     const cx = l.worldX;
     const cy = l.worldY;
+    const flipX = Math.abs(s) > Math.abs(c);
+    const hoverCol =
+      this.hoverHit.kind === 'loco_front' || this.hoverHit.kind === 'loco_rear'
+        ? '#7dd3fc'
+        : undefined;
 
-    // Cień pod podwoziem
-    const pShadow = iso(cx, cy, 0);
-    ctx.fillStyle = 'rgba(4, 6, 10, 0.58)';
-    ctx.beginPath();
-    ctx.ellipse(pShadow.x, pShadow.y + 1, 20, 10, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Rama podwozia
-    this.drawIsoBox(ctx, cx, cy, 1, 29 * scale, 12.2 * scale, 4.2, ang, {
-      top: '#3f3f46',
-      left: '#27272a',
-      right: '#18181b',
-      outline: '#090c11',
+    const drew = this.drawIsoSprite(ctx, cx, cy, 0, 'lds_loco', 54, flipX, {
+      shadowRx: 21,
+      shadowRy: 10,
+      anchorY: 0.67,
+      hoverColor: hoverCol,
     });
-    // Zderzaki ostrzegawcze (przód i tył)
-    for (const sign of [-1, 1]) {
-      this.drawIsoBox(
-        ctx,
-        cx + c * 14.2 * scale * sign,
-        cy + s * 14.2 * scale * sign,
-        1.5,
-        2.5,
-        11.2 * scale,
-        4.5,
-        ang,
-        { top: '#facc15', left: '#eab308', right: '#18110e', outline: '#090c11' }
-      );
-    }
 
-    // Przedział silnikowy (środek) z kratką wentylacyjną i kominem
-    this.drawIsoBox(ctx, cx, cy, 5, 11 * scale, 10.6 * scale, 7.2, ang, {
-      top: '#facc15',
-      left: '#eab308',
-      right: '#a16207',
-      outline: '#090c11',
-      highlight: '#fef9c3',
-    });
-    this.drawIsoBox(ctx, cx, cy, 12.2, 6 * scale, 7 * scale, 1.2, ang, {
-      top: '#334155',
-      left: '#1e293b',
-      right: '#0f172a',
-    });
-    // Komin wydechowy
-    this.drawIsoBox(
-      ctx,
-      cx + c * 2.2 - s * 3.5,
-      cy + s * 2.2 + c * 3.5,
-      12,
-      2.4,
-      2.4,
-      4.5,
-      ang,
-      { top: '#94a3b8', left: '#475569', right: '#1e293b', outline: '#090c11' }
-    );
-
-    const inFront = engine.operator.inLoco && engine.operator.cabSide === 'front';
-    const inRear = engine.operator.inLoco && engine.operator.cabSide === 'rear';
-    const drawCab = (sign: -1 | 1, active: boolean) => {
-      const ox = cx + c * 8.6 * scale * sign;
-      const oy = cy + s * 8.6 * scale * sign;
-      this.drawIsoBox(ctx, ox, oy, 5, 7.4 * scale, 10.8 * scale, 10.5, ang, {
-        top: '#fde047',
-        left: active ? '#f59e0b' : '#eab308',
-        right: active ? '#b45309' : '#92400e',
-        outline:
-          (sign === 1 && this.hoverHit.kind === 'loco_front') ||
-          (sign === -1 && this.hoverHit.kind === 'loco_rear')
-            ? '#7dd3fc'
-            : '#090c11',
+    if (!drew) {
+      // Fallback 3D gdy sprite jeszcze się ładuje
+      const pShadow = iso(cx, cy, 0);
+      ctx.fillStyle = 'rgba(4, 6, 10, 0.58)';
+      ctx.beginPath();
+      ctx.ellipse(pShadow.x, pShadow.y + 1, 20, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      this.drawIsoBox(ctx, cx, cy, 1, 29 * scale, 12.2 * scale, 4.2, ang, {
+        top: '#3f3f46',
+        left: '#27272a',
+        right: '#18181b',
+        outline: '#090c11',
+      });
+      this.drawIsoBox(ctx, cx, cy, 5, 11 * scale, 10.6 * scale, 7.2, ang, {
+        top: '#facc15',
+        left: '#eab308',
+        right: '#a16207',
+        outline: '#090c11',
         highlight: '#fef9c3',
       });
-      // Szyba kabiny
-      this.drawIsoBox(ctx, ox + c * 0.6 * sign, oy + s * 0.6 * sign, 10, 4.8 * scale, 9.2 * scale, 3.8, ang, {
-        top: active ? '#fef08a' : '#334155',
-        left: active ? '#fde68a' : '#1e293b',
-        right: '#0f172a',
-      });
-      // Widoczny operator w niebieskim kasku w aktywnej kabinie!
-      if (active) {
-        const pOp = iso(ox, oy, 14.5);
-        ctx.fillStyle = '#2563eb';
-        ctx.beginPath();
-        ctx.arc(pOp.x, pOp.y, 2.8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#93c5fd';
-        ctx.beginPath();
-        ctx.arc(pOp.x - 0.8, pOp.y - 0.8, 1.0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    };
-    drawCab(-1, inRear);
-    drawCab(1, inFront);
+    }
+
+    // Delikatny niebieski znacznik aktywnej kabiny operatora
+    if (engine.operator.inLoco) {
+      const sign = engine.operator.cabSide === 'front' ? 1 : -1;
+      const pCab = iso(cx + c * 8.6 * scale * sign, cy + s * 8.6 * scale * sign, 16);
+      ctx.fillStyle = '#1d4ed8';
+      ctx.beginPath();
+      ctx.arc(pCab.x, pCab.y, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#93c5fd';
+      ctx.beginPath();
+      ctx.arc(pCab.x - 0.7, pCab.y - 0.7, 1.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Reflektory przód / tył
     const headOn = l.headlightOn && engine.operator.inLoco;
@@ -2153,7 +2199,7 @@ export class IsometricMineRenderer {
     }
 
     if (l.derailed) {
-      const pTop = iso(cx, cy, 24);
+      const pTop = iso(cx, cy, 26);
       ctx.font = 'bold 7px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#7f1d1d';

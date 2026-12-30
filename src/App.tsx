@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Crosshair,
+  Layers,
   Maximize2,
+  Palette,
   Pause,
   Phone,
   Play,
@@ -20,6 +22,7 @@ import { WorkshopModal } from './components/WorkshopModal';
 import { MAP_BUILD_MODE } from './game/data/mineMap';
 import { MineGameEngine } from './game/engine';
 import { CameraState, IsometricMineRenderer } from './game/isoRenderer';
+import { GraphicStyle, MinePixelRenderer } from './game/renderer';
 import { HudSnapshot } from './game/types';
 
 function formatClock(sec: number): string {
@@ -31,9 +34,11 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MineGameEngine | null>(null);
-  const rendererRef = useRef<IsometricMineRenderer | null>(null);
-  const cameraRef = useRef<CameraState>({ x: 1020, y: 540, zoom: 1.5 });
-  const followLocoRef = useRef<boolean>(true);
+  const isoRendererRef = useRef<IsometricMineRenderer | null>(null);
+  const flatRendererRef = useRef<MinePixelRenderer | null>(null);
+  const viewModeRef = useRef<'ISO' | '2D'>('2D');
+  const cameraRef = useRef<CameraState>({ x: 548, y: 550, zoom: 1 });
+  const followLocoRef = useRef<boolean>(false);
   const dragRef = useRef<{ active: boolean; moved: boolean; lx: number; ly: number }>({
     active: false,
     moved: false,
@@ -45,14 +50,21 @@ export default function App() {
   const [workshopOpen, setWorkshopOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [materialBookOpen, setMaterialBookOpen] = useState(false);
-  const [followLoco, setFollowLoco] = useState(true);
+  const [followLoco, setFollowLoco] = useState(false);
+  const [viewMode, setViewMode] = useState<'ISO' | '2D'>('2D');
+  const [graphicStyle, setGraphicStyle] = useState<GraphicStyle>('INDUSTRIAL');
 
-  // Inicjalizacja silnika, renderera izometrycznego i pętli klatek
+  const getActiveRenderer = () =>
+    viewModeRef.current === 'ISO' ? isoRendererRef.current : flatRendererRef.current;
+
+  // Inicjalizacja silnika oraz OBU rendererów (Izometria PNG + klasyczny 2D z góry)
   useEffect(() => {
     const engine = new MineGameEngine((snap) => setHud(snap));
-    const renderer = new IsometricMineRenderer();
+    const isoRenderer = new IsometricMineRenderer();
+    const flatRenderer = new MinePixelRenderer();
     engineRef.current = engine;
-    rendererRef.current = renderer;
+    isoRendererRef.current = isoRenderer;
+    flatRendererRef.current = flatRenderer;
     setHud(engine.getHudSnapshot());
 
     const canvas = canvasRef.current;
@@ -66,11 +78,13 @@ export default function App() {
       canvas.height = Math.max(1, Math.floor(rect.height * dpr));
       canvas.style.width = `${rect.width}px`;
       canvas.style.height = `${rect.height}px`;
-      if (followLocoRef.current) {
-        const target = renderer.getLocoCameraTarget(engine);
+      if (viewModeRef.current === 'ISO' && followLocoRef.current) {
+        const target = isoRenderer.getLocoCameraTarget(engine);
         cameraRef.current = { x: target.x, y: target.y, zoom: 1.65 };
+      } else if (viewModeRef.current === 'ISO') {
+        cameraRef.current = isoRenderer.fitCamera(rect.width, rect.height);
       } else {
-        cameraRef.current = renderer.fitCamera(rect.width, rect.height);
+        cameraRef.current = flatRenderer.fitCamera(rect.width, rect.height);
       }
     };
     resize();
@@ -86,7 +100,10 @@ export default function App() {
       engine.tick(dt);
 
       if (followLocoRef.current) {
-        const target = renderer.getLocoCameraTarget(engine);
+        const target =
+          viewModeRef.current === 'ISO'
+            ? isoRenderer.getLocoCameraTarget(engine)
+            : { x: engine.loco.worldX, y: engine.loco.worldY };
         const lerp = Math.min(1, dt * 6);
         cameraRef.current.x += (target.x - cameraRef.current.x) * lerp;
         cameraRef.current.y += (target.y - cameraRef.current.y) * lerp;
@@ -97,7 +114,8 @@ export default function App() {
       if (ctx) {
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        renderer.render(ctx, rect.width, rect.height, cameraRef.current, engine);
+        const active = viewModeRef.current === 'ISO' ? isoRenderer : flatRenderer;
+        active.render(ctx, rect.width, rect.height, cameraRef.current, engine);
       }
       rafId = requestAnimationFrame(loop);
     };
@@ -148,7 +166,7 @@ export default function App() {
 
   const handleFitCamera = () => {
     const container = containerRef.current;
-    const renderer = rendererRef.current;
+    const renderer = getActiveRenderer();
     if (!container || !renderer) return;
     followLocoRef.current = false;
     setFollowLoco(false);
@@ -156,17 +174,67 @@ export default function App() {
     cameraRef.current = renderer.fitCamera(rect.width, rect.height);
   };
 
+  const handleToggleViewMode = () => {
+    const container = containerRef.current;
+    const engine = engineRef.current;
+    const next: 'ISO' | '2D' = viewModeRef.current === 'ISO' ? '2D' : 'ISO';
+    viewModeRef.current = next;
+    setViewMode(next);
+    if (!container || !engine) return;
+    const rect = container.getBoundingClientRect();
+    if (next === 'ISO' && isoRendererRef.current) {
+      followLocoRef.current = true;
+      setFollowLoco(true);
+      const t = isoRendererRef.current.getLocoCameraTarget(engine);
+      cameraRef.current = { x: t.x, y: t.y, zoom: 1.65 };
+    } else if (flatRendererRef.current) {
+      followLocoRef.current = false;
+      setFollowLoco(false);
+      cameraRef.current = flatRendererRef.current.fitCamera(rect.width, rect.height);
+    }
+  };
+
+  const handleCycleStyle = () => {
+    const order: GraphicStyle[] = ['INDUSTRIAL', 'BLUEPRINT', 'CLASSIC'];
+    const next = order[(order.indexOf(graphicStyle) + 1) % order.length];
+    setGraphicStyle(next);
+    flatRendererRef.current?.setStyle(next);
+    if (viewModeRef.current !== '2D') {
+      viewModeRef.current = '2D';
+      setViewMode('2D');
+      followLocoRef.current = false;
+      setFollowLoco(false);
+      const container = containerRef.current;
+      if (container && flatRendererRef.current) {
+        const rect = container.getBoundingClientRect();
+        cameraRef.current = flatRendererRef.current.fitCamera(rect.width, rect.height);
+      }
+    }
+  };
+
+  const styleLabels: Record<GraphicStyle, string> = {
+    INDUSTRIAL: 'Surowy',
+    BLUEPRINT: 'Dyspozytor',
+    CLASSIC: 'Klasyczny',
+  };
+
   const handleToggleFollowLoco = () => {
-    const renderer = rendererRef.current;
+    const isoRenderer = isoRendererRef.current;
     const engine = engineRef.current;
     const next = !followLocoRef.current;
     followLocoRef.current = next;
     setFollowLoco(next);
-    if (next && renderer && engine) {
-      const target = renderer.getLocoCameraTarget(engine);
-      cameraRef.current.x = target.x;
-      cameraRef.current.y = target.y;
-      cameraRef.current.zoom = Math.max(1.5, cameraRef.current.zoom);
+    if (next && engine) {
+      if (viewModeRef.current === 'ISO' && isoRenderer) {
+        const target = isoRenderer.getLocoCameraTarget(engine);
+        cameraRef.current.x = target.x;
+        cameraRef.current.y = target.y;
+        cameraRef.current.zoom = Math.max(1.5, cameraRef.current.zoom);
+      } else {
+        cameraRef.current.x = engine.loco.worldX;
+        cameraRef.current.y = engine.loco.worldY;
+        cameraRef.current.zoom = Math.max(1.4, cameraRef.current.zoom);
+      }
     }
   };
 
@@ -183,7 +251,7 @@ export default function App() {
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const container = containerRef.current;
-    const renderer = rendererRef.current;
+    const renderer = getActiveRenderer();
     const engine = engineRef.current;
     if (!container || !renderer || !engine) return;
     const rect = container.getBoundingClientRect();
@@ -225,7 +293,7 @@ export default function App() {
     if (wasDrag) return;
 
     const container = containerRef.current;
-    const renderer = rendererRef.current;
+    const renderer = getActiveRenderer();
     const engine = engineRef.current;
     if (!container || !renderer || !engine || engine.phase !== 'PLAYING') return;
     const rect = container.getBoundingClientRect();
@@ -375,6 +443,22 @@ export default function App() {
         )}
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={handleCycleStyle}
+            title="Przełącz styl widoku 2D z góry (Surowy / Dyspozytor / Klasyczny)"
+            className="h-8 px-2.5 bg-[#161e2b] hover:bg-[#232f42] border border-[#2a364a] text-[#cbd5e1] text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Palette className="w-3.5 h-3.5 text-[#eab308]" />
+            <span>Styl: {styleLabels[graphicStyle]}</span>
+          </button>
+          <button
+            onClick={handleToggleViewMode}
+            title="Przełącz między widokiem izometrycznym ze sprite'ami PNG a klasycznym widokiem 2D z góry"
+            className="h-8 px-2.5 bg-[#161e2b] hover:bg-[#232f42] border border-[#2a364a] text-[#cbd5e1] text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Layers className="w-3.5 h-3.5 text-[#38bdf8]" />
+            <span>{viewMode === 'ISO' ? 'Izometria' : '2D z góry'}</span>
+          </button>
           <button
             onClick={handleToggleFollowLoco}
             title="Śledź żółtą lokomotywę LDS z bliska w rzucie izometrycznym"
