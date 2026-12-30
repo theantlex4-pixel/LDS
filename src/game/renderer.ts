@@ -2064,103 +2064,266 @@ export class MinePixelRenderer {
     ctx.restore();
   }
 
+  private drawMinerSprite(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    angle: number,
+    walkPhase: number,
+    moving: boolean,
+    working: boolean,
+    time: number,
+    palette: {
+      suitDark: string;
+      suitMain: string;
+      suitLight: string;
+      stripe: string;
+      pants: string;
+      helmetDark: string;
+      helmetMain: string;
+      helmetHighlight: string;
+      lampGlow: string;
+      lampCore: string;
+    }
+  ): void {
+    // Kierunek patrzenia (4-kierunkowy ¾ top-down zamiast rozmazanego obrotu)
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const facing: 'down' | 'up' | 'left' | 'right' =
+      Math.abs(cos) >= Math.abs(sin)
+        ? cos >= 0
+          ? 'right'
+          : 'left'
+        : sin >= 0
+        ? 'down'
+        : 'up';
+
+    const step = moving ? Math.sin(walkPhase) : 0;
+    const legL = moving ? Math.round(step * 2) : 0;
+    const legR = moving ? Math.round(-step * 2) : 0;
+    const bob = moving ? -Math.abs(Math.round(Math.sin(walkPhase) * 1.4)) : Math.round(Math.sin(time * 2.4) * 0.4);
+    const armSwing = working ? Math.round(Math.sin(time * 14) * 2) : moving ? Math.round(step * 1.8) : 0;
+
+    ctx.save();
+    ctx.translate(Math.round(x), Math.round(y));
+
+    // Miękki owalny cień pod butami
+    ctx.fillStyle = 'rgba(12, 8, 7, 0.55)';
+    ctx.beginPath();
+    ctx.ellipse(0, 6, 6, 2.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Lekka poświata z lampy czołowej w kierunku patrzenia
+    const glowDx = facing === 'right' ? 9 : facing === 'left' ? -9 : 0;
+    const glowDy = facing === 'down' ? 7 : facing === 'up' ? -10 : -2;
+    const grad = ctx.createRadialGradient(glowDx * 0.4, glowDy * 0.4 - 4, 1, glowDx, glowDy - 3, 14);
+    grad.addColorStop(0, palette.lampGlow);
+    grad.addColorStop(1, 'rgba(255, 240, 180, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(glowDx, glowDy - 3, 14, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Podniesienie ciała (krok / oddech)
+    ctx.translate(0, bob);
+
+    // === BUTY I NOGI ===
+    // Kontur nóg
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(-4, 1 + Math.min(0, legL), 4, 6 + Math.max(0, legL));
+    ctx.fillRect(0, 1 + Math.min(0, legR), 4, 6 + Math.max(0, legR));
+    // Spodnie robocze
+    ctx.fillStyle = palette.pants;
+    ctx.fillRect(-3, 1 + legL * 0.5, 2, 3);
+    ctx.fillRect(1, 1 + legR * 0.5, 2, 3);
+    // Gumowce / buty górnicze z noskiem
+    ctx.fillStyle = '#1f2937';
+    ctx.fillRect(-3, 4 + Math.max(-1, legL), 3, 2);
+    ctx.fillRect(0, 4 + Math.max(-1, legR), 3, 2);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(-3, 4 + Math.max(-1, legL), 1, 1);
+    ctx.fillRect(1, 4 + Math.max(-1, legR), 1, 1);
+
+    // === TUŁÓW I KAMIZELKA / KOMBINEZON ===
+    // Ciemny kontur korpusu
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(-6, -6, 12, 9);
+
+    // Ręce / ramiona (z rękawicami roboczymi)
+    ctx.fillStyle = palette.suitDark;
+    ctx.fillRect(-6, -5 + armSwing, 2, 5);
+    ctx.fillRect(4, -5 - armSwing, 2, 5);
+    // Rękawice
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(-6, -1 + armSwing, 2, 2);
+    ctx.fillRect(4, -1 - armSwing, 2, 2);
+
+    // Główny korpus
+    ctx.fillStyle = palette.suitMain;
+    ctx.fillRect(-4, -5, 8, 7);
+    // Rozjaśnienie na barkach
+    ctx.fillStyle = palette.suitLight;
+    ctx.fillRect(-4, -5, 8, 2);
+
+    // Pasy odblaskowe (H-shaped jak w prawdziwej kamizelce / kombinezonie górniczym)
+    ctx.fillStyle = palette.stripe;
+    ctx.fillRect(-4, -1, 8, 1); // pas poziomy
+    ctx.fillRect(-3, -4, 1, 4); // szelka lewa
+    ctx.fillRect(2, -4, 1, 4);  // szelka prawa
+
+    // Pas górniczy z pochłaniaczem (aparat ucieczkowy + bateria lampy na biodrze)
+    ctx.fillStyle = '#1e1b18';
+    ctx.fillRect(-4, 1, 8, 1);
+    ctx.fillStyle = '#94a3b8';
+    if (facing === 'up') {
+      // Widoczny pochłaniacz na plecach / pasie
+      ctx.fillRect(-3, 0, 3, 2);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(1, 0, 2, 2);
+    } else if (facing === 'right') {
+      ctx.fillRect(-4, 0, 2, 2);
+    } else if (facing === 'left') {
+      ctx.fillRect(2, 0, 2, 2);
+    } else {
+      ctx.fillRect(-1, 1, 2, 1); // klamra pasa
+    }
+
+    // Narzędzie w ręce podczas naprawy / pracy
+    if (working) {
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(5, -3 - armSwing, 3, 1);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(7, -4 - armSwing, 2, 3);
+    }
+
+    // === GŁOWA I TWARZ ===
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(-5, -13, 10, 8);
+
+    // Skóra twarzy (widoczna z przodu i lekko z boku)
+    if (facing !== 'up') {
+      ctx.fillStyle = '#f1c29b';
+      ctx.fillRect(-3, -9, 6, 4);
+      ctx.fillStyle = '#d99b72';
+      ctx.fillRect(-3, -6, 6, 1); // cień pod brodą
+
+      // Oczy
+      ctx.fillStyle = '#140e0c';
+      if (facing === 'down') {
+        ctx.fillRect(-2, -8, 1, 1);
+        ctx.fillRect(1, -8, 1, 1);
+      } else if (facing === 'right') {
+        ctx.fillRect(1, -8, 1, 1);
+      } else if (facing === 'left') {
+        ctx.fillRect(-2, -8, 1, 1);
+      }
+    } else {
+      // Tył głowy / kark
+      ctx.fillStyle = '#5c4033';
+      ctx.fillRect(-3, -9, 6, 3);
+    }
+
+    // === HEŁM GÓRNICZY 3D Z LAMPĄ CZOŁOWĄ ===
+    // Kontur daszka i kopuły
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(-5, -14, 10, 6);
+    ctx.fillRect(-4, -15, 8, 2);
+
+    // Ciemna dolna krawędź hełmu
+    ctx.fillStyle = palette.helmetDark;
+    ctx.fillRect(-4, -10, 8, 2);
+    // Główna kopuła hełmu
+    ctx.fillStyle = palette.helmetMain;
+    ctx.fillRect(-4, -13, 8, 4);
+    ctx.fillRect(-3, -14, 6, 2);
+    // Połysk na górze kopuły (pixel highlight)
+    ctx.fillStyle = palette.helmetHighlight;
+    ctx.fillRect(-2, -13, 3, 2);
+
+    // Daszek hełmu + lampa czołowa skierowana w stronę patrzenia
+    if (facing === 'down') {
+      ctx.fillStyle = palette.helmetDark;
+      ctx.fillRect(-4, -9, 8, 1);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(-1, -12, 2, 2);
+      ctx.fillStyle = palette.lampCore;
+      ctx.fillRect(-1, -11, 2, 2);
+    } else if (facing === 'right') {
+      ctx.fillStyle = palette.helmetDark;
+      ctx.fillRect(3, -10, 3, 1);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(3, -12, 2, 2);
+      ctx.fillStyle = palette.lampCore;
+      ctx.fillRect(4, -12, 2, 2);
+    } else if (facing === 'left') {
+      ctx.fillStyle = palette.helmetDark;
+      ctx.fillRect(-6, -10, 3, 1);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(-5, -12, 2, 2);
+      ctx.fillStyle = palette.lampCore;
+      ctx.fillRect(-6, -12, 2, 2);
+    } else {
+      // Tył hełmu — pasek odblaskowy
+      ctx.fillStyle = palette.stripe;
+      ctx.fillRect(-3, -11, 6, 1);
+    }
+
+    ctx.restore();
+  }
+
   private drawOperator(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
     const op = engine.operator;
     const moving = op.path.length > 0;
-    const bob = moving ? Math.sin(op.walkPhase) * 1.2 : 0;
-    const step = moving ? Math.sin(op.walkPhase) * 1.3 : 0;
     const hover = this.hoverHit.kind === 'operator';
 
-    ctx.save();
-    ctx.translate(Math.round(op.x), Math.round(op.y + bob));
-    ctx.rotate(op.angle);
-
-    // Miękki owalny cień
-    ctx.fillStyle = 'rgba(20, 12, 10, 0.45)';
-    ctx.fillRect(-4, -3, 9, 8);
-
-    // Kontur postaci (Stardew sprite feel)
-    ctx.fillStyle = '#18110e';
-    ctx.fillRect(-4, -5, 8, 10);
-
-    // Ramiona / rękawy pracujące przy chodzeniu
-    ctx.fillStyle = '#0369a1';
-    ctx.fillRect(-1 + Math.round(step), -5, 2, 2);
-    ctx.fillRect(-1 - Math.round(step), 3, 2, 2);
-
-    // Niebiesko-turkusowy kombinezon operatora LDS
-    ctx.fillStyle = '#0284c7';
-    ctx.fillRect(-3, -4, 6, 8);
-    ctx.fillStyle = '#7dd3fc';
-    ctx.fillRect(-1, -4, 2, 8);
-
-    // Żółty kask operatora z połyskiem i lampą
-    ctx.fillStyle = '#18110e';
-    ctx.fillRect(-3, -4, 7, 8);
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(-2, -3, 5, 6);
-    ctx.fillStyle = '#fef9c3';
-    ctx.fillRect(-1, -2, 2, 2);
-    ctx.fillStyle = '#e0f2fe';
-    ctx.fillRect(3, -1, 2, 2);
-
-    ctx.restore();
+    this.drawMinerSprite(ctx, op.x, op.y, op.angle, op.walkPhase, moving, false, engine.time, {
+      suitDark: '#0369a1',
+      suitMain: '#0284c7',
+      suitLight: '#38bdf8',
+      stripe: '#e0f2fe',
+      pants: '#1e3a5f',
+      helmetDark: '#ca8a04',
+      helmetMain: '#facc15',
+      helmetHighlight: '#fef9c3',
+      lampGlow: 'rgba(224, 242, 254, 0.36)',
+      lampCore: '#e0f2fe',
+    });
 
     if (hover) {
       ctx.strokeStyle = '#7dd3fc';
       ctx.lineWidth = 1;
-      ctx.strokeRect(Math.round(op.x - 6), Math.round(op.y - 6), 12, 12);
+      ctx.strokeRect(Math.round(op.x - 8), Math.round(op.y - 16), 16, 24);
     }
   }
 
   private drawKonwojent(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
     const k = engine.konwojent;
-    const moving = k.task.type !== 'IDLE';
-    const bob = moving ? Math.sin(k.walkPhase) * 1.2 : 0;
-    const step = moving ? Math.sin(k.walkPhase) * 1.3 : 0;
+    const moving = k.task.type !== 'IDLE' && k.path.length > 0;
+    const working =
+      k.task.type === 'REPAIR_TRACK' ||
+      k.task.type === 'PICKUP_SPILL' ||
+      (k.task.type !== 'IDLE' && k.path.length === 0);
 
-    ctx.save();
-    ctx.translate(Math.round(k.x), Math.round(k.y + bob));
-    ctx.rotate(k.angle);
-
-    // Miękki owalny cień
-    ctx.fillStyle = 'rgba(20, 12, 10, 0.45)';
-    ctx.fillRect(-4, -3, 9, 8);
-
-    // Kontur postaci
-    ctx.fillStyle = '#18110e';
-    ctx.fillRect(-4, -5, 8, 10);
-
-    // Ramiona pracujące przy chodzeniu
-    ctx.fillStyle = '#c2410c';
-    ctx.fillRect(-1 + Math.round(step), -5, 2, 2);
-    ctx.fillRect(-1 - Math.round(step), 3, 2, 2);
-
-    // Ciepła pomarańczowa kamizelka odblaskowa z żółtym pasem
-    ctx.fillStyle = '#ea580c';
-    ctx.fillRect(-3, -4, 6, 8);
-    ctx.fillStyle = '#fde047';
-    ctx.fillRect(-1, -4, 2, 8);
-
-    // Biały hełm górniczy z połyskiem + ciepła lampa
-    ctx.fillStyle = '#18110e';
-    ctx.fillRect(-3, -4, 7, 8);
-    ctx.fillStyle = '#fef3c7';
-    ctx.fillRect(-2, -3, 5, 6);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(-1, -2, 2, 2);
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(3, -1, 2, 2);
-
-    ctx.restore();
+    this.drawMinerSprite(ctx, k.x, k.y, k.angle, k.walkPhase, moving, working, engine.time, {
+      suitDark: '#c2410c',
+      suitMain: '#ea580c',
+      suitLight: '#fb923c',
+      stripe: '#fde047',
+      pants: '#292524',
+      helmetDark: '#cbd5e1',
+      helmetMain: '#f8fafc',
+      helmetHighlight: '#ffffff',
+      lampGlow: 'rgba(254, 240, 138, 0.38)',
+      lampCore: '#fef08a',
+    });
 
     // Pasek postępu podczas naprawy / zbierania
     if (k.task.type === 'REPAIR_TRACK' || k.task.type === 'PICKUP_SPILL') {
       const p = k.task.progress;
       ctx.fillStyle = '#1a1312';
-      ctx.fillRect(Math.round(k.x - 10), Math.round(k.y - 14), 20, 4);
+      ctx.fillRect(Math.round(k.x - 10), Math.round(k.y - 21), 20, 4);
       ctx.fillStyle = '#34d399';
-      ctx.fillRect(Math.round(k.x - 9), Math.round(k.y - 13), Math.round(18 * p), 2);
+      ctx.fillRect(Math.round(k.x - 9), Math.round(k.y - 20), Math.round(18 * p), 2);
     }
   }
 
