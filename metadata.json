@@ -1,0 +1,6 @@
+{
+  "name": "Kolej Dołowa LDS",
+  "description": "Symulator pracy operatora żółtej lokomotywy LDS i konwojenta w ciemnym stylu 2D pixel art, z odprawą u szybowego, Komorą Paliw, naprawą torowiska i zacinającymi się rozjazdami.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
