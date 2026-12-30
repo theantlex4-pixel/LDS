@@ -1,11 +1,11 @@
-import { Bell, Fuel, Lightbulb, Octagon, Unlink, UserCheck } from 'lucide-react';
+import { Bell, Fuel, Lightbulb, Link2, Octagon, Unlink, UserCheck } from 'lucide-react';
 import { CARGO_CATALOG } from '../game/data/cargoCatalog';
 import { HudSnapshot } from '../game/types';
 
 interface DriverDeskProps {
   hud: HudSnapshot;
   headlightOn: boolean;
-  onSetNotch: (n: -2 | -1 | 0 | 1 | 2) => void;
+  onSetNotch: (n: -3 | -2 | -1 | 0 | 1 | 2 | 3) => void;
   onBrake: () => void;
   onHorn: () => void;
   onToggleLight: () => void;
@@ -13,14 +13,18 @@ interface DriverDeskProps {
   onUncouple: (carId: string) => void;
   onToggleCab: () => void;
   onToggleBoard: () => void;
+  onToggleChain: () => void;
+  onRerail: () => void;
 }
 
-const NOTCHES: { value: -2 | -1 | 0 | 1 | 2; label: string }[] = [
+const NOTCHES: { value: -3 | -2 | -1 | 0 | 1 | 2 | 3; label: string }[] = [
+  { value: -3, label: '-3' },
   { value: -2, label: '-2' },
   { value: -1, label: '-1' },
   { value: 0, label: '0' },
   { value: 1, label: '+1' },
   { value: 2, label: '+2' },
+  { value: 3, label: '+3' },
 ];
 
 export function DriverDesk({
@@ -34,6 +38,8 @@ export function DriverDesk({
   onUncouple,
   onToggleCab,
   onToggleBoard,
+  onToggleChain,
+  onRerail,
 }: DriverDeskProps) {
   const fuelPct = Math.round((hud.fuel / Math.max(1, hud.maxFuel)) * 100);
   const lowFuel = fuelPct < 25;
@@ -52,11 +58,15 @@ export function DriverDesk({
               <button
                 key={n.value}
                 onClick={() => onSetNotch(n.value)}
-                className={`w-9 h-8 font-mono text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`w-8 h-8 font-mono text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? n.value === 0
                       ? 'bg-[#334155] text-white'
+                      : Math.abs(n.value) === 3
+                      ? 'bg-[#ef4444] text-white'
                       : 'bg-[#eab308] text-[#090c11]'
+                    : Math.abs(n.value) === 3
+                    ? 'text-[#f87171] hover:text-white'
                     : 'text-[#94a3b8] hover:text-white'
                 }`}
               >
@@ -152,6 +162,35 @@ export function DriverDesk({
           }`}
         >
           {hud.operatorInLoco ? 'Wysiądź (F)' : 'Wsiądź (F)'}
+        </button>
+        {hud.derailed && (
+          <button
+            onClick={onRerail}
+            title="Wyślij konwojenta, aby nastawił wykolejoną lokomotywę LDS na tory"
+            className="h-9 px-3 bg-[#dc2626] hover:bg-[#ef4444] text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer animate-pulse"
+          >
+            Nastaw LDS!
+          </button>
+        )}
+        <button
+          onClick={onToggleChain}
+          title="Nielegalny łańcuch do wekslowania między sąsiednimi torami (C) — ryzyko mandatu BHP!"
+          className={`h-9 px-2.5 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+            hud.chainCarId
+              ? 'bg-[#b91c1c] hover:bg-[#dc2626] text-white'
+              : hud.chainMode
+              ? 'bg-[#ea580c] hover:bg-[#f97316] text-white'
+              : 'bg-[#1e293b] hover:bg-[#334155] text-[#fdba74]'
+          }`}
+        >
+          <Link2 className="w-3.5 h-3.5" />
+          <span>
+            {hud.chainCarId
+              ? `Odepnij łańcuch (${hud.chainFineRisk}%)`
+              : hud.chainMode
+              ? 'Kliknij wagon...'
+              : 'Łańcuch (C)'}
+          </span>
         </button>
         <button
           onClick={onContextAction}

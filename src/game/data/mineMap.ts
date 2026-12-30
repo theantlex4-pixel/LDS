@@ -1,4 +1,5 @@
 import {
+  AirPointDef,
   BakedTrackEdge,
   LampDef,
   Point,
@@ -13,7 +14,7 @@ import {
  * Powiększone i wydłużone od strony Wydawki (W) z miejscem na dalsze dorysowywanie torowiska.
  * Geometria poprawiona pod uwagi użytkownika i szkic: public/assets/aistudio/download_44490ac8.jpg
  */
-export const MAP_BUILD_MODE = true;
+export const MAP_BUILD_MODE = false;
 export const WORLD_W = 1096;
 export const WORLD_H = 1100;
 
@@ -63,11 +64,93 @@ export const KP_GATES = {
   },
 };
 
-/** Brama przed Rząpiem (R) za rozjazdem 7 (na razie statyczna/oznakowana — mechanika później) */
+/** Brama przed Rząpiem (R) za rozjazdem 7 */
 export const RZAPIE_GATE = {
   x: 698,
   y: 129,
 };
+
+/** Rozjazdy w strefie zapylenia (szyb S → Wydawka W, w górę do R4–R5 oraz dalsza część torowiska M / F / P) */
+export const DUSTY_SWITCH_IDS: string[] = [
+  'sw_5',
+  'sw_s_4',
+  'sw_s_3',
+  'sw_s_2',
+  'sw_s_1',
+  'sw_w_branch',
+  'sw_s_bypass_bot',
+  'sw_w_cross',
+  'sw_w_merge',
+  'sw_w_to_kmw',
+  'sw_p_return',
+  'sw_kp_lead',
+  'sw_kmw_merge',
+  'sw_6',
+  'sw_7',
+  'sw_9',
+  'sw_10',
+  'sw_11',
+  'sw_12',
+  'sw_13',
+  'sw_14',
+  'sw_15',
+  'sw_f_branch',
+  'sw_f_siding',
+  'sw_p_branch',
+];
+
+/** Punkty sprężonego powietrza co dłuższy odstęp na całym torowisku (konwojent przedmuchuje rozjazdy) */
+export const AIR_POINTS: AirPointDef[] = [
+  {
+    id: 'air_s_top',
+    x: 774,
+    y: 150,
+    label: 'Powietrze R3–R5',
+    switchIds: ['sw_5', 'sw_s_4', 'sw_s_3'],
+  },
+  {
+    id: 'air_s_mid',
+    x: 842,
+    y: 288,
+    label: 'Powietrze Szyb S',
+    switchIds: ['sw_s_2', 'sw_s_1'],
+  },
+  {
+    id: 'air_s_bot',
+    x: 842,
+    y: 618,
+    label: 'Powietrze S → W',
+    switchIds: ['sw_w_branch', 'sw_s_bypass_bot', 'sw_w_cross'],
+  },
+  {
+    id: 'air_w_mid',
+    x: 842,
+    y: 806,
+    label: 'Powietrze Wydawka W',
+    switchIds: ['sw_w_merge', 'sw_kp_lead', 'sw_kmw_merge', 'sw_w_to_kmw', 'sw_p_return'],
+  },
+  {
+    id: 'air_m_east',
+    x: 590,
+    y: 132,
+    label: 'Powietrze Skład M (R6–R11)',
+    switchIds: ['sw_6', 'sw_7', 'sw_9', 'sw_10', 'sw_11'],
+  },
+  {
+    id: 'air_m_west',
+    x: 300,
+    y: 132,
+    label: 'Powietrze Krzyżownica (R12–R15)',
+    switchIds: ['sw_12', 'sw_13', 'sw_14', 'sw_15'],
+  },
+  {
+    id: 'air_fp_mid',
+    x: 462,
+    y: 548,
+    label: 'Powietrze Rampa F / P',
+    switchIds: ['sw_f_branch', 'sw_f_siding', 'sw_p_branch'],
+  },
+];
 
 export const TRACK_NODES: TrackNode[] = [
   // === NOWY ODCINEK ZA 11/10: KRZYŻOWNICA (12–15), WYWROT (WR) I KOŁYSKA (K) (wg download_3779a8d1.jpg CCW) ===
@@ -97,7 +180,7 @@ export const TRACK_NODES: TrackNode[] = [
   { id: 'j_11', x: 474, y: 108, zone: 'M', switchId: 'sw_11' },
   { id: 'j_9', x: 538, y: 108, zone: 'M', switchId: 'sw_9' },
   { id: 'j_7', x: 678, y: 108, zone: 'M', switchId: 'sw_7' },
-  { id: 'r_bay', x: 724, y: 152, isBuffer: true }, // Rząpie (R) za bramą od rozjazdu 7 (w stronę 5)
+  { id: 'r_bay', x: 724, y: 248, isBuffer: true, zone: 'R' }, // Powiększone i obniżone Rząpie (R) — mieści całe 4 wozy!
   { id: 'j_5', x: 732, y: 108, zone: 'M', switchId: 'sw_5' },
 
   // Szczyt rozszerzonego trójkąta pod 11 → prosty zjazd przez drogę w dół ku F i P
@@ -331,15 +414,16 @@ export const TRACK_EDGE_DEFS: TrackEdgeDef[] = [
     repairCost: 0,
     label: 'Łącznik 9–10',
   },
-  // Odgałęzienie od rozjazdu 7 przez bramę do Rząpia (R) — skierowane w stronę rozjazdu 5
+  // Odgałęzienie od rozjazdu 7 przez bramę do powiększonego i obniżonego Rząpia (R)
   {
     id: 'e_7_to_r',
     from: 'j_7',
     to: 'r_bay',
-    cp: { x: 694, y: 126 },
+    cp: { x: 718, y: 138 },
     defaultCondition: 'good',
     repairCost: 0,
-    label: 'Dojazd do Rząpia (R) — brama',
+    zone: 'R',
+    label: 'Dojazd do Rząpia (R) — wydłużony tor na 4 wozy',
   },
   // Rozszerzony trójkąt pod rozjazdem 11 (w stronę przejazdu drogowego i F/P)
   {
@@ -1186,25 +1270,72 @@ export const ZONE_DEFS: ZoneDef[] = [
     color: '#eab308',
     edges: ['e_z_lead', 'e_z_tail'],
   },
+  {
+    id: 'R',
+    name: 'Oddział Rząpie (R)',
+    shortName: 'R',
+    x: 696,
+    y: 144,
+    w: 52,
+    h: 112,
+    labelX: 742,
+    labelY: 224,
+    color: '#a8a29e',
+    edges: ['e_7_to_r'],
+  },
+  {
+    id: 'WR',
+    name: 'Wywrot rząpiowy (WR)',
+    shortName: 'WR',
+    x: 34,
+    y: 94,
+    w: 170,
+    h: 34,
+    labelX: 120,
+    labelY: 128,
+    color: '#f59e0b',
+    edges: ['e_13_to_wr'],
+  },
 ];
 
 /** Lokalne źródła oświetlenia dopasowane do powiększonego układu */
 export const LAMP_DEFS: LampDef[] = [
-  { id: 'lamp_wr', x: 148, y: 156, radius: 205, color: '#fde68a' },
-  { id: 'lamp_k_road', x: 256, y: 288, radius: 165, color: '#fcd34d' },
+  { id: 'lamp_wr', x: 108, y: 112, radius: 124, color: '#fde68a' },
   { id: 'lamp_z', x: 1002, y: 906, radius: 152, color: '#fbbf24' },
   { id: 'lamp_kp', x: 946, y: 718, radius: 148, color: '#f59e0b' },
   { id: 'lamp_s', x: 814, y: 412, radius: 138, color: '#fde68a' },
+  { id: 'lamp_s_empty_gate', x: 786, y: 288, radius: 125, color: '#fde68a' },
+  { id: 'lamp_s_34', x: 804, y: 184, radius: 112, color: '#fde68a' },
   { id: 'lamp_s_out', x: 814, y: 548, radius: 136, color: '#fde68a' },
+  { id: 'lamp_k_road', x: 214, y: 214, radius: 145, color: '#fde68a' },
   { id: 'lamp_w', x: 736, y: 836, radius: 158, color: '#fb923c' },
   { id: 'lamp_kmw', x: 806, y: 1034, radius: 142, color: '#fbbf24' },
-  { id: 'lamp_m', x: 490, y: 88, radius: 130, color: '#fcd34d' },
   // Małe światełka przy rampie Firma (F)
   { id: 'lamp_f_r1', x: 417, y: 584, radius: 44, color: '#fde68a' },
   { id: 'lamp_f_r2', x: 417, y: 608, radius: 38, color: '#93c5fd' },
   { id: 'lamp_f_r3', x: 417, y: 634, radius: 38, color: '#93c5fd' },
   { id: 'lamp_f_r4', x: 417, y: 658, radius: 44, color: '#fde68a' },
-  // Do odblokowania jako ulepszenie oświetlenia wyrobiska:
+  // Ściemnione rejony 9–11, krzyżownica 12–15, Kołyska K i F — do dokupienia przy ulepszaniu torowiska:
+  {
+    id: 'lamp_m_911',
+    x: 490,
+    y: 92,
+    radius: 130,
+    color: '#fcd34d',
+    upgradeable: true,
+    cost: 130,
+    label: 'Lampy przy rozjazdach 9–11 (M)',
+  },
+  {
+    id: 'lamp_m_1215',
+    x: 300,
+    y: 92,
+    radius: 135,
+    color: '#fcd34d',
+    upgradeable: true,
+    cost: 140,
+    label: 'Lampy na krzyżownicy 12–15',
+  },
   {
     id: 'lamp_f',
     x: 438,

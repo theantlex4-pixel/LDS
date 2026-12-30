@@ -1,18 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
+  Crosshair,
   Maximize2,
   Pause,
+  Phone,
   Play,
   Volume2,
   VolumeX,
+  Wind,
   Wrench,
 } from 'lucide-react';
 import { DispatchPanel } from './components/DispatchPanel';
 import { DriverDesk } from './components/DriverDesk';
+import { MachineLogbookModal } from './components/MachineLogbookModal';
+import { MaterialLogbookModal } from './components/MaterialLogbookModal';
+import { PhoneModal } from './components/PhoneModal';
 import { WorkshopModal } from './components/WorkshopModal';
 import { MAP_BUILD_MODE } from './game/data/mineMap';
 import { MineGameEngine } from './game/engine';
-import { CameraState, MinePixelRenderer } from './game/renderer';
+import { CameraState, IsometricMineRenderer } from './game/isoRenderer';
 import { HudSnapshot } from './game/types';
 
 function formatClock(sec: number): string {
@@ -24,8 +31,9 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MineGameEngine | null>(null);
-  const rendererRef = useRef<MinePixelRenderer | null>(null);
-  const cameraRef = useRef<CameraState>({ x: 548, y: 550, zoom: 1 });
+  const rendererRef = useRef<IsometricMineRenderer | null>(null);
+  const cameraRef = useRef<CameraState>({ x: 1020, y: 540, zoom: 1.5 });
+  const followLocoRef = useRef<boolean>(true);
   const dragRef = useRef<{ active: boolean; moved: boolean; lx: number; ly: number }>({
     active: false,
     moved: false,
@@ -35,11 +43,14 @@ export default function App() {
 
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [workshopOpen, setWorkshopOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [materialBookOpen, setMaterialBookOpen] = useState(false);
+  const [followLoco, setFollowLoco] = useState(true);
 
-  // Inicjalizacja silnika, renderera i pętli klatek
+  // Inicjalizacja silnika, renderera izometrycznego i pętli klatek
   useEffect(() => {
     const engine = new MineGameEngine((snap) => setHud(snap));
-    const renderer = new MinePixelRenderer();
+    const renderer = new IsometricMineRenderer();
     engineRef.current = engine;
     rendererRef.current = renderer;
     setHud(engine.getHudSnapshot());
@@ -55,7 +66,12 @@ export default function App() {
       canvas.height = Math.max(1, Math.floor(rect.height * dpr));
       canvas.style.width = `${rect.width}px`;
       canvas.style.height = `${rect.height}px`;
-      cameraRef.current = renderer.fitCamera(rect.width, rect.height);
+      if (followLocoRef.current) {
+        const target = renderer.getLocoCameraTarget(engine);
+        cameraRef.current = { x: target.x, y: target.y, zoom: 1.65 };
+      } else {
+        cameraRef.current = renderer.fitCamera(rect.width, rect.height);
+      }
     };
     resize();
 
@@ -65,9 +81,16 @@ export default function App() {
     let rafId = 0;
     let lastTs = performance.now();
     const loop = (ts: number) => {
-      const dt = (ts - lastTs) / 1000;
+      const dt = Math.min(0.1, (ts - lastTs) / 1000);
       lastTs = ts;
       engine.tick(dt);
+
+      if (followLocoRef.current) {
+        const target = renderer.getLocoCameraTarget(engine);
+        const lerp = Math.min(1, dt * 6);
+        cameraRef.current.x += (target.x - cameraRef.current.x) * lerp;
+        cameraRef.current.y += (target.y - cameraRef.current.y) * lerp;
+      }
 
       const ctx = canvas.getContext('2d');
       const rect = container.getBoundingClientRect();
@@ -111,6 +134,8 @@ export default function App() {
         engine.commandSwitchOperatorCab();
       } else if (e.key === 'f' || e.key === 'F') {
         engine.commandToggleOperatorBoard();
+      } else if (e.key === 'c' || e.key === 'C') {
+        engine.toggleChainMode();
       } else if (e.key === 'l' || e.key === 'L') {
         engine.toggleHeadlight();
       } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
@@ -125,14 +150,30 @@ export default function App() {
     const container = containerRef.current;
     const renderer = rendererRef.current;
     if (!container || !renderer) return;
+    followLocoRef.current = false;
+    setFollowLoco(false);
     const rect = container.getBoundingClientRect();
     cameraRef.current = renderer.fitCamera(rect.width, rect.height);
+  };
+
+  const handleToggleFollowLoco = () => {
+    const renderer = rendererRef.current;
+    const engine = engineRef.current;
+    const next = !followLocoRef.current;
+    followLocoRef.current = next;
+    setFollowLoco(next);
+    if (next && renderer && engine) {
+      const target = renderer.getLocoCameraTarget(engine);
+      cameraRef.current.x = target.x;
+      cameraRef.current.y = target.y;
+      cameraRef.current.zoom = Math.max(1.5, cameraRef.current.zoom);
+    }
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     const cam = cameraRef.current;
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    cam.zoom = Math.max(0.55, Math.min(3.4, cam.zoom * factor));
+    cam.zoom = Math.max(0.45, Math.min(4.0, cam.zoom * factor));
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -150,7 +191,13 @@ export default function App() {
     if (dragRef.current.active) {
       const dx = e.clientX - dragRef.current.lx;
       const dy = e.clientY - dragRef.current.ly;
-      if (Math.hypot(dx, dy) > 2) dragRef.current.moved = true;
+      if (Math.hypot(dx, dy) > 2) {
+        dragRef.current.moved = true;
+        if (followLocoRef.current) {
+          followLocoRef.current = false;
+          setFollowLoco(false);
+        }
+      }
       cameraRef.current.x -= dx / cameraRef.current.zoom;
       cameraRef.current.y -= dy / cameraRef.current.zoom;
       dragRef.current.lx = e.clientX;
@@ -201,6 +248,8 @@ export default function App() {
       }
     } else if (hit.kind === 'crossing') {
       engine.commandToggleCrossing();
+    } else if (hit.kind === 'air_point' && hit.id) {
+      engine.commandBlowAir(hit.id);
     } else if (hit.kind === 'car' && hit.id) {
       engine.commandCarAction(hit.id);
     } else if (hit.kind === 'loco_front' || hit.kind === 'loco_rear') {
@@ -218,6 +267,13 @@ export default function App() {
 
   const engine = engineRef.current;
   const remainingSec = hud ? Math.max(0, hud.durationSec - hud.elapsedSec) : 0;
+  const dustySwitches = hud ? hud.switchInfo.filter((s) => s.dust > 0) : [];
+  const maxDustSwitch = dustySwitches.reduce<(typeof dustySwitches)[number] | null>(
+    (best, s) => (!best || s.dust > best.dust ? s : best),
+    null
+  );
+  const maxDust = maxDustSwitch ? maxDustSwitch.dust : 0;
+  const highDustCount = dustySwitches.filter((s) => s.dust >= 50).length;
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#070a0f] text-[#e2e8f0] overflow-hidden">
@@ -235,16 +291,31 @@ export default function App() {
           hud && (
             <div className="flex items-center gap-5 text-xs text-[#94a3b8] overflow-hidden">
               <span className="whitespace-nowrap shrink-0">
-                Zmiana <strong className="font-mono text-[#f1f5f9] tabular-nums">{hud.shiftNumber}</strong>
+                Zmiana I{' '}
+                <strong className="font-mono text-[#f1f5f9] tabular-nums">
+                  {hud.shiftClockStr}
+                </strong>
+                <span className="text-[#64748b] ml-1">/ 14:00</span>
               </span>
               <span aria-hidden="true">·</span>
               <span className="whitespace-nowrap shrink-0">
-                Czas{' '}
+                Szyb S:{' '}
+                <strong
+                  className={`font-mono ${
+                    hud.peopleTransportActive ? 'text-[#f59e0b]' : 'text-[#34d399]'
+                  }`}
+                >
+                  {hud.peopleTransportActive ? 'Jazdy ludzi (do 08:00)' : 'Otwarty'}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="whitespace-nowrap shrink-0 text-[#64748b]">
+                Pozostało{' '}
                 <strong
                   className={`font-mono tabular-nums ${
                     remainingSec < 90 && hud.phase === 'PLAYING'
                       ? 'text-[#f87171]'
-                      : 'text-[#f1f5f9]'
+                      : 'text-[#cbd5e1]'
                   }`}
                 >
                   {formatClock(remainingSec)}
@@ -254,11 +325,68 @@ export default function App() {
               <span className="whitespace-nowrap shrink-0">
                 Budżet <strong className="font-mono text-[#eab308] tabular-nums">{hud.budget} zł</strong>
               </span>
+              <span aria-hidden="true">·</span>
+              <span
+                className="whitespace-nowrap shrink-0 flex items-center gap-1.5"
+                title={
+                  maxDustSwitch
+                    ? `Największe zapylenie: ${maxDustSwitch.label} (${maxDust}%)${
+                        highDustCount > 1 ? ` · Rozjazdy ≥50%: ${highDustCount}` : ''
+                      }`
+                    : 'Brak zapylenia na rozjazdach'
+                }
+              >
+                <Wind
+                  className={`w-3.5 h-3.5 ${
+                    maxDust >= 65
+                      ? 'text-[#f87171]'
+                      : maxDust >= 35
+                      ? 'text-[#f59e0b]'
+                      : 'text-[#34d399]'
+                  }`}
+                />
+                <span>Zapylenie</span>
+                <span className="w-12 h-1.5 bg-[#1e2633] overflow-hidden inline-block">
+                  <span
+                    className={`block h-full transition-all duration-300 ${
+                      maxDust >= 65
+                        ? 'bg-[#ef4444]'
+                        : maxDust >= 35
+                        ? 'bg-[#f59e0b]'
+                        : 'bg-[#34d399]'
+                    }`}
+                    style={{ width: `${Math.min(100, Math.max(0, maxDust))}%` }}
+                  />
+                </span>
+                <strong
+                  className={`font-mono tabular-nums ${
+                    maxDust >= 65
+                      ? 'text-[#f87171]'
+                      : maxDust >= 35
+                      ? 'text-[#f59e0b]'
+                      : 'text-[#34d399]'
+                  }`}
+                >
+                  {maxDust}%
+                </strong>
+              </span>
             </div>
           )
         )}
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={handleToggleFollowLoco}
+            title="Śledź żółtą lokomotywę LDS z bliska w rzucie izometrycznym"
+            className={`h-8 px-2.5 text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer border ${
+              followLoco
+                ? 'bg-[#eab308]/20 border-[#eab308] text-[#fde047]'
+                : 'bg-[#161e2b] hover:bg-[#232f42] border-[#2a364a] text-[#cbd5e1]'
+            }`}
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            <span>Śledź LDS</span>
+          </button>
           <button
             onClick={handleFitCamera}
             title="Dopasuj widok torowiska"
@@ -268,13 +396,31 @@ export default function App() {
             <span className="hidden sm:inline">Widok</span>
           </button>
           {!MAP_BUILD_MODE && (
-            <button
-              onClick={() => setWorkshopOpen(true)}
-              className="h-8 px-2.5 bg-[#161e2b] hover:bg-[#232f42] text-[#cbd5e1] text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Wrench className="w-3.5 h-3.5 text-[#eab308]" />
-              <span>Warsztat</span>
-            </button>
+            <>
+              <button
+                onClick={() => setPhoneOpen(true)}
+                title="Telefon do Szybowego — zamów zjazd materiałów"
+                className="h-8 px-2.5 bg-[#161e2b] hover:bg-[#232f42] text-[#cbd5e1] text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Phone className="w-3.5 h-3.5 text-[#34d399]" />
+                <span>Telefon</span>
+              </button>
+              <button
+                onClick={() => setMaterialBookOpen(true)}
+                title="Książka Materiałów — zjazdy, wydania i stan ogólny"
+                className="h-8 px-2.5 bg-[#161e2b] hover:bg-[#232f42] text-[#cbd5e1] text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-[#38bdf8]" />
+                <span>Książka</span>
+              </button>
+              <button
+                onClick={() => setWorkshopOpen(true)}
+                className="h-8 px-2.5 bg-[#161e2b] hover:bg-[#232f42] text-[#cbd5e1] text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5 text-[#eab308]" />
+                <span>Warsztat</span>
+              </button>
+            </>
           )}
           <button
             onClick={() => engine?.toggleMute()}
@@ -311,6 +457,33 @@ export default function App() {
           {hud?.faultMessage && hud.phase === 'PLAYING' && (
             <div className="absolute top-4 left-1/2 -translate-x-1/2 px-4 py-2 bg-[#450a0a]/95 border border-[#ef4444] text-xs font-medium text-[#fecaca] pointer-events-none">
               {hud.faultMessage}
+            </div>
+          )}
+
+          {/* Wyskakujący alert poziomu zapylenia nad mapą */}
+          {hud?.phase === 'PLAYING' && maxDust >= 50 && maxDustSwitch && (
+            <div
+              className={`absolute ${
+                hud.faultMessage ? 'top-14' : 'top-4'
+              } left-1/2 -translate-x-1/2 px-3.5 py-1.5 flex items-center gap-2.5 text-xs font-medium border shadow-lg pointer-events-none ${
+                maxDust >= 70
+                  ? 'bg-[#450a0a]/92 border-[#ef4444] text-[#fecaca] animate-pulse'
+                  : 'bg-[#451a03]/92 border-[#f59e0b] text-[#fef3c7]'
+              }`}
+            >
+              <Wind className="w-3.5 h-3.5 shrink-0" />
+              <span className="whitespace-nowrap">
+                Poziom zapylenia: <strong className="font-mono tabular-nums">{maxDust}%</strong> (
+                {maxDustSwitch.label}
+                {highDustCount > 1 ? ` +${highDustCount - 1}` : ''}) — przedmuchaj rozjazdy
+                powietrzem!
+              </span>
+              <span className="w-16 h-1.5 bg-[#0f172a]/80 overflow-hidden shrink-0">
+                <span
+                  className={`block h-full ${maxDust >= 70 ? 'bg-[#ef4444]' : 'bg-[#f59e0b]'}`}
+                  style={{ width: `${Math.min(100, Math.max(0, maxDust))}%` }}
+                />
+              </span>
             </div>
           )}
 
@@ -448,6 +621,28 @@ export default function App() {
             </div>
           )}
 
+          {/* Książka Pracy Maszyny — wpis OC o 06:00 przed startem */}
+          {hud?.phase === 'LOGBOOK_START' && (
+            <MachineLogbookModal
+              mode="start"
+              shiftNumber={hud.shiftNumber}
+              clockStr="06:00"
+              defaultSignature={hud.operatorSignature}
+              onSubmit={(sig) => engine?.submitStartLogbook(sig)}
+            />
+          )}
+
+          {/* Książka Pracy Maszyny — zdanie sprawnej maszyny na koniec zmiany */}
+          {hud?.phase === 'LOGBOOK_END' && (
+            <MachineLogbookModal
+              mode="end"
+              shiftNumber={hud.shiftNumber}
+              clockStr={hud.shiftClockStr}
+              defaultSignature={hud.operatorSignature}
+              onSubmit={(sig) => engine?.submitEndLogbook(sig)}
+            />
+          )}
+
           {/* Pauza */}
           {hud?.phase === 'PAUSED' && (
             <div className="absolute inset-0 bg-[#06090f]/75 flex items-center justify-center p-6">
@@ -547,6 +742,27 @@ export default function App() {
           onUncouple={(id) => engine?.commandUncoupleById(id)}
           onToggleCab={() => engine?.commandSwitchOperatorCab()}
           onToggleBoard={() => engine?.commandToggleOperatorBoard()}
+          onToggleChain={() => engine?.toggleChainMode()}
+          onRerail={() => engine?.commandRerailLoco()}
+        />
+      )}
+
+      {/* Telefon do Szybowego */}
+      {phoneOpen && hud && (
+        <PhoneModal
+          hud={hud}
+          onClose={() => setPhoneOpen(false)}
+          onOrder={(c, d, n) => engine?.requestShaftMaterials(c, d, n)}
+        />
+      )}
+
+      {/* Książka Materiałów */}
+      {materialBookOpen && hud && (
+        <MaterialLogbookModal
+          hud={hud}
+          onClose={() => setMaterialBookOpen(false)}
+          onAddManualEntry={(c, d, n) => engine?.addManualMaterialLog(c, d, n)}
+          onIncrementDisbursed={() => engine?.incrementDisbursed(1)}
         />
       )}
 

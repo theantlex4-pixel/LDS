@@ -1,5 +1,6 @@
 import { CARGO_CATALOG } from './data/cargoCatalog';
 import {
+  AIR_POINTS,
   BAKED_EDGES,
   CROSSING_BARRIERS,
   CROSSING_ROAD,
@@ -18,6 +19,8 @@ import {
 } from './data/mineMap';
 import { MineGameEngine } from './engine';
 
+export type GraphicStyle = 'INDUSTRIAL' | 'BLUEPRINT' | 'CLASSIC';
+
 export interface CameraState {
   x: number; // world center X
   y: number; // world center Y
@@ -25,7 +28,18 @@ export interface CameraState {
 }
 
 export interface HitResult {
-  kind: 'switch' | 'car' | 'spill' | 'damaged_edge' | 'gate' | 'crossing' | 'loco_front' | 'loco_rear' | 'operator' | 'none';
+  kind:
+    | 'switch'
+    | 'car'
+    | 'spill'
+    | 'damaged_edge'
+    | 'gate'
+    | 'crossing'
+    | 'air_point'
+    | 'loco_front'
+    | 'loco_rear'
+    | 'operator'
+    | 'none';
   id?: string;
 }
 
@@ -42,11 +56,12 @@ export class MinePixelRenderer {
   private lightCanvas: HTMLCanvasElement;
   private dust: DustMote[] = [];
   private hoverHit: HitResult = { kind: 'none' };
+  private style: GraphicStyle = 'INDUSTRIAL';
 
   constructor() {
     this.bgCanvas = document.createElement('canvas');
-    this.bgCanvas.width = WORLD_W;
-    this.bgCanvas.height = WORLD_H;
+    this.bgCanvas.width = WORLD_W * 2;
+    this.bgCanvas.height = WORLD_H * 2;
 
     this.lightCanvas = document.createElement('canvas');
     this.lightCanvas.width = WORLD_W;
@@ -56,14 +71,24 @@ export class MinePixelRenderer {
     this.initDust();
   }
 
+  public getStyle(): GraphicStyle {
+    return this.style;
+  }
+
+  public setStyle(nextStyle: GraphicStyle): void {
+    if (this.style === nextStyle) return;
+    this.style = nextStyle;
+    this.bakeStaticWorld();
+  }
+
   private initDust(): void {
-    for (let i = 0; i < 42; i++) {
+    for (let i = 0; i < 85; i++) {
       this.dust.push({
         x: Math.random() * WORLD_W,
         y: Math.random() * WORLD_H,
-        vx: (Math.random() - 0.5) * 4,
-        vy: (Math.random() - 0.5) * 3,
-        alpha: 0.15 + Math.random() * 0.35,
+        vx: (Math.random() - 0.5) * 4.6,
+        vy: (Math.random() - 0.5) * 3.4,
+        alpha: 0.16 + Math.random() * 0.42,
       });
     }
   }
@@ -75,10 +100,17 @@ export class MinePixelRenderer {
   private bakeStaticWorld(): void {
     const ctx = this.bgCanvas.getContext('2d');
     if (!ctx) return;
-    ctx.imageSmoothingEnabled = false;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.bgCanvas.width, this.bgCanvas.height);
+    ctx.scale(2, 2);
+    ctx.imageSmoothingEnabled = true;
 
-    // 1. Ciepła, ręcznie stylizowana skała kopalniana (klimat Stardew Valley Mines)
-    ctx.fillStyle = '#241b1a';
+    const isInd = this.style === 'INDUSTRIAL';
+    const isBp = this.style === 'BLUEPRINT';
+
+    // 1. Podłoże skalne / schemat kopalni zależnie od wybranego stylu graficznego
+    ctx.fillStyle = isBp ? '#060c16' : isInd ? '#0f1318' : '#241b1a';
     ctx.fillRect(0, 0, WORLD_W, WORLD_H);
 
     // Deterministyczna faktura warstwowych skał i ociosów
@@ -88,58 +120,101 @@ export class MinePixelRenderer {
       return (seed - 1) / 2147483646;
     };
 
-    // Poziome warstwy geologiczne (klify / łupki) dające głębię
-    const bandColors = ['#291f1d', '#211918', '#2d221f', '#1e1616', '#261c1b'];
-    for (let y = 0; y < WORLD_H; y += 24) {
-      ctx.fillStyle = bandColors[Math.floor(y / 24) % bandColors.length];
-      ctx.fillRect(0, y, WORLD_W, 24);
-      // Ciemniejsza szczelina na granicy warstwy
-      ctx.fillStyle = '#181111';
-      for (let x = 0; x < WORLD_W; x += 8) {
-        const j = rand() > 0.65 ? 1 : 0;
-        if (rand() > 0.25) {
-          ctx.fillRect(x, y + j, 8, 1);
+    if (isBp) {
+      // Siatka dyspozytorska CAD (Blueprint)
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.06)';
+      ctx.lineWidth = 0.6;
+      for (let gx = 0; gx <= WORLD_W; gx += 24) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, WORLD_H);
+        ctx.stroke();
+      }
+      for (let gy = 0; gy <= WORLD_H; gy += 24) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(WORLD_W, gy);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.lineWidth = 0.9;
+      for (let gx = 0; gx <= WORLD_W; gx += 120) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, WORLD_H);
+        ctx.stroke();
+      }
+      for (let gy = 0; gy <= WORLD_H; gy += 120) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(WORLD_W, gy);
+        ctx.stroke();
+      }
+    } else {
+      // Poziome warstwy geologiczne (zimny bazalt/dolomit dla INDUSTRIAL vs ciepły łupek dla CLASSIC)
+      const bandColors = isInd
+        ? ['#0f1318', '#131820', '#0c1015', '#161c24', '#10141b']
+        : ['#241b19', '#1b1413', '#291e1b', '#171111', '#221817'];
+      const seamDark = isInd ? '#07090d' : '#110b0b';
+      const seamBevel = isInd ? '#26303d' : '#46352e';
+      for (let y = 0; y < WORLD_H; y += 24) {
+        ctx.fillStyle = bandColors[Math.floor(y / 24) % bandColors.length];
+        ctx.fillRect(0, y, WORLD_W, 24);
+        ctx.fillStyle = seamDark;
+        for (let x = 0; x < WORLD_W; x += 8) {
+          const j = rand() > 0.65 ? 1 : 0;
+          if (rand() > 0.25) {
+            ctx.fillRect(x, y + j, 8, 1);
+          }
+        }
+        ctx.fillStyle = seamBevel;
+        for (let x = 0; x < WORLD_W; x += 12) {
+          if (rand() > 0.45) {
+            ctx.fillRect(x, y + 2, 6, 1);
+          }
         }
       }
-      // Delikatny ciepły brzeg nad szczeliną (pixel bevel)
-      ctx.fillStyle = '#382a26';
-      for (let x = 0; x < WORLD_W; x += 12) {
-        if (rand() > 0.45) {
-          ctx.fillRect(x, y + 2, 6, 1);
+
+      // Drobne głazy, pęknięcia skalne i naturalne żyłki minerałów
+      for (let y = 0; y < WORLD_H; y += 8) {
+        for (let x = 0; x < WORLD_W; x += 8) {
+          const v = rand();
+          if (v > 0.87) {
+            ctx.fillStyle = isInd ? '#070a0e' : '#120c0c';
+            ctx.fillRect(x + 1, y + 2, 5, 4);
+            ctx.fillStyle = isInd ? '#222a34' : '#3d2f29';
+            ctx.fillRect(x, y + 1, 5, 3);
+            ctx.fillStyle = isInd ? '#384554' : '#5b473e';
+            ctx.fillRect(x + 1, y + 1, 2, 1);
+          } else if (v < 0.09) {
+            ctx.fillStyle = isInd ? '#080b0f' : '#120c0c';
+            ctx.fillRect(x + 1, y + 2, 4, 2);
+            ctx.fillRect(x + 3, y + 4, 2, 1);
+          } else if (v > 0.858 && v <= 0.87) {
+            const oreRoll = rand();
+            const oreColor = isInd
+              ? oreRoll > 0.6
+                ? '#a8653b'
+                : oreRoll > 0.25
+                ? '#64748b'
+                : '#b59445'
+              : oreRoll > 0.65
+              ? '#c87843'
+              : oreRoll > 0.35
+              ? '#94a3b8'
+              : oreRoll > 0.14
+              ? '#d9a441'
+              : '#8b6bb0';
+            ctx.fillStyle = isInd ? '#090c10' : '#171010';
+            ctx.fillRect(x, y, 4, 3);
+            ctx.fillStyle = oreColor;
+            ctx.fillRect(x + 1, y + 1, 2, 1);
+          }
         }
       }
     }
 
-    // Drobne głazy, pęknięcia i subtelne błyski rudy (miedź, kwarc, złoto, ametyst)
-    for (let y = 0; y < WORLD_H; y += 8) {
-      for (let x = 0; x < WORLD_W; x += 8) {
-        const v = rand();
-        if (v > 0.87) {
-          // Mały zaokrąglony pikselowy kamień / wybrzuszenie skały
-          ctx.fillStyle = '#191212';
-          ctx.fillRect(x + 1, y + 2, 5, 4);
-          ctx.fillStyle = '#3b2d28';
-          ctx.fillRect(x, y + 1, 5, 3);
-          ctx.fillStyle = '#4e3c34';
-          ctx.fillRect(x + 1, y + 1, 2, 1);
-        } else if (v < 0.09) {
-          ctx.fillStyle = '#191212';
-          ctx.fillRect(x + 1, y + 2, 4, 2);
-          ctx.fillRect(x + 3, y + 4, 2, 1);
-        } else if (v > 0.858 && v <= 0.87) {
-          // Drobna żyłka rudy / minerału (akcent Stardew Valley)
-          const oreRoll = rand();
-          const oreColor =
-            oreRoll > 0.65 ? '#c87843' : oreRoll > 0.35 ? '#94a3b8' : oreRoll > 0.14 ? '#d9a441' : '#8b6bb0';
-          ctx.fillStyle = '#171010';
-          ctx.fillRect(x, y, 4, 3);
-          ctx.fillStyle = oreColor;
-          ctx.fillRect(x + 1, y + 1, 2, 1);
-        }
-      }
-    }
-
-    // 2. Wydrążone korytarze (chodniki) wzdłuż wszystkich torów — wyraźne ociosy z ciepłym brzegiem
+    // 2. Wydrążone korytarze (chodniki) wzdłuż wszystkich torów
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     const strokeAllEdges = (color: string, width: number): void => {
@@ -151,22 +226,45 @@ export class MinePixelRenderer {
         ctx.stroke();
       }
     };
-    strokeAllEdges('#120c0c', 38); // ciemny pikselowy kontur ociosu
-    strokeAllEdges('#584135', 35); // ciepła skalna półka / obramowanie
-    strokeAllEdges('#30231e', 31); // głęboki cień u podstawy ściany
-    strokeAllEdges('#4b3a2f', 27); // ubita, ciepła ziemia w chodniku
+    if (isBp) {
+      strokeAllEdges('#0e243d', 36);
+      strokeAllEdges('#1e3a5f', 32);
+      strokeAllEdges('#0d192b', 28);
+    } else if (isInd) {
+      strokeAllEdges('#080b0f', 38); // ostry mrok za ociosem
+      strokeAllEdges('#353f4b', 35); // surowy dolomitowy ocios
+      strokeAllEdges('#1b2027', 31); // głęboki cień u podstawy ściany
+      strokeAllEdges('#2a3038', 27); // ubity szary spąg kopalniany
+    } else {
+      strokeAllEdges('#120c0c', 38);
+      strokeAllEdges('#584135', 35);
+      strokeAllEdges('#30231e', 31);
+      strokeAllEdges('#4b3a2f', 27);
+    }
 
-    // Płaskie kamienie i ciepłe plamki ziemi na dnie korytarzy
-    for (const e of BAKED_EDGES) {
-      for (let d = 6; d < e.length - 6; d += 9) {
-        if (rand() < 0.45) continue;
-        const s = sampleEdge(e.id, d);
-        const side = (rand() - 0.5) * 16;
-        const px = Math.round(s.x + Math.cos(s.angle + Math.PI / 2) * side);
-        const py = Math.round(s.y + Math.sin(s.angle + Math.PI / 2) * side);
-        const tone = rand();
-        ctx.fillStyle = tone > 0.62 ? '#614c3c' : tone > 0.28 ? '#3d2f26' : '#6c5a4c';
-        ctx.fillRect(px - 1, py - 1, rand() > 0.5 ? 3 : 2, 2);
+    // Płaskie kamienie i kruszywo na spągu korytarzy
+    if (!isBp) {
+      for (const e of BAKED_EDGES) {
+        for (let d = 6; d < e.length - 6; d += 9) {
+          if (rand() < 0.45) continue;
+          const s = sampleEdge(e.id, d);
+          const side = (rand() - 0.5) * 16;
+          const px = Math.round(s.x + Math.cos(s.angle + Math.PI / 2) * side);
+          const py = Math.round(s.y + Math.sin(s.angle + Math.PI / 2) * side);
+          const tone = rand();
+          ctx.fillStyle = isInd
+            ? tone > 0.62
+              ? '#3f4752'
+              : tone > 0.28
+              ? '#20262e'
+              : '#4a4e54'
+            : tone > 0.62
+            ? '#614c3c'
+            : tone > 0.28
+            ? '#3d2f26'
+            : '#6c5a4c';
+          ctx.fillRect(px - 1, py - 1, rand() > 0.5 ? 3 : 2, 2);
+        }
       }
     }
 
@@ -199,34 +297,135 @@ export class MinePixelRenderer {
         for (const side of [-14.5, 14.5]) {
           const tx = Math.round(s.x + nx * side);
           const ty = Math.round(s.y + ny * side);
-          ctx.fillStyle = '#160f0c';
-          ctx.fillRect(tx - 3, ty - 3, 6, 6);
-          ctx.fillStyle = '#6e472b';
-          ctx.fillRect(tx - 2, ty - 2, 4, 4);
-          ctx.fillStyle = '#996740';
-          ctx.fillRect(tx - 2, ty - 2, 3, 1);
-          ctx.fillStyle = '#4a2e1a';
-          ctx.fillRect(tx - 1, ty + 1, 3, 1);
+          if (isBp) {
+            ctx.fillStyle = '#38bdf8';
+            ctx.fillRect(tx - 1, ty - 1, 2, 2);
+          } else if (isInd) {
+            // Stalowa obudowa łukowa ŁP (ocynkowane profile stalowe zamiast drewnianych stempli)
+            ctx.fillStyle = '#0a0e13';
+            ctx.fillRect(tx - 3, ty - 3, 6, 6);
+            ctx.fillStyle = '#475569';
+            ctx.fillRect(tx - 2, ty - 2, 4, 4);
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillRect(tx - 2, ty - 2, 3, 1);
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(tx - 1, ty + 1, 3, 1);
+          } else {
+            ctx.fillStyle = '#160f0c';
+            ctx.fillRect(tx - 3, ty - 3, 6, 6);
+            ctx.fillStyle = '#6e472b';
+            ctx.fillRect(tx - 2, ty - 2, 4, 4);
+            ctx.fillStyle = '#996740';
+            ctx.fillRect(tx - 2, ty - 2, 3, 1);
+            ctx.fillStyle = '#4a2e1a';
+            ctx.fillRect(tx - 1, ty + 1, 3, 1);
+          }
         }
       }
     }
 
-    // Wydrążone komory pod strefy — ciepłe kamienne obramowanie z wyraźnym konturem
+    // 1b. Stalowe rurociągi i przewody technologiczne wzdłuż głównych ścian korytarzy
+    for (const e of BAKED_EDGES) {
+      if (e.length < 90) continue;
+      const side = e.id.length % 2 === 0 ? -15.5 : 15.5;
+      ctx.beginPath();
+      let started = false;
+      for (let d = 14; d < e.length - 14; d += 8) {
+        const s = sampleEdge(e.id, d);
+        if (isNearZoneOrCrossing(s.x, s.y)) {
+          started = false;
+          continue;
+        }
+        const px = s.x + Math.cos(s.angle + Math.PI / 2) * side;
+        const py = s.y + Math.sin(s.angle + Math.PI / 2) * side;
+        if (!started) {
+          ctx.moveTo(px, py);
+          started = true;
+        } else {
+          ctx.lineTo(px, py);
+        }
+      }
+      ctx.strokeStyle = '#1b1d22';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(203, 213, 225, 0.35)';
+      ctx.lineWidth = 0.5;
+      ctx.stroke();
+    }
+
+    // 1c. Subtelne wilgotne kałuże kopalniane w zagłębieniach (okolice Rząpia R, Szybu S i wyrobisk)
+    const puddles: { x: number; y: number; rx: number; ry: number; rot: number }[] = [
+      { x: 740, y: 236, rx: 14, ry: 6, rot: 0.1 },
+      { x: 766, y: 262, rx: 11, ry: 5, rot: -0.2 },
+      { x: 752, y: 422, rx: 10, ry: 4.5, rot: 0.08 },
+      { x: 882, y: 374, rx: 9, ry: 4, rot: -0.15 },
+      { x: 585, y: 482, rx: 12, ry: 4.5, rot: 0.05 },
+      { x: 488, y: 262, rx: 11, ry: 4, rot: -0.1 },
+      { x: 652, y: 696, rx: 10, ry: 4.5, rot: 0.18 },
+      { x: 960, y: 660, rx: 9, ry: 4, rot: -0.12 },
+      { x: 356, y: 158, rx: 11, ry: 4.5, rot: 0.08 },
+    ];
+    for (const pd of puddles) {
+      ctx.save();
+      ctx.translate(pd.x, pd.y);
+      ctx.rotate(pd.rot);
+      // Ciemny wilgotny brzeg skały
+      ctx.fillStyle = 'rgba(14, 11, 12, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, pd.rx + 2.5, pd.ry + 1.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Tafla wody kopalnianej (głęboki granatowo-brunatny gradient)
+      const wg = ctx.createRadialGradient(-pd.rx * 0.25, -pd.ry * 0.25, 1, 0, 0, pd.rx);
+      wg.addColorStop(0, 'rgba(56, 86, 108, 0.52)');
+      wg.addColorStop(0.65, 'rgba(26, 42, 54, 0.62)');
+      wg.addColorStop(1, 'rgba(15, 22, 28, 0.45)');
+      ctx.fillStyle = wg;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, pd.rx, pd.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Delikatny refleks światła na wodzie
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(-pd.rx * 0.3, -pd.ry * 0.25, pd.rx * 0.32, pd.ry * 0.22, -0.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Wydrążone komory pod strefy — dopasowane do wybranego stylu
     for (const z of ZONE_DEFS) {
-      ctx.fillStyle = '#140e0d';
-      ctx.fillRect(z.x - 6, z.y - 6, z.w + 12, z.h + 12);
-      ctx.fillStyle = '#5a4337';
-      ctx.fillRect(z.x - 4, z.y - 4, z.w + 8, z.h + 8);
-      ctx.fillStyle = '#332620';
-      ctx.fillRect(z.x - 2, z.y - 2, z.w + 4, z.h + 4);
-      ctx.fillStyle = '#46372d';
-      ctx.fillRect(z.x, z.y, z.w, z.h);
-      // Delikatne ciepłe kamienie posadzki w komorze
-      for (let fy = z.y + 4; fy < z.y + z.h - 4; fy += 10) {
-        for (let fx = z.x + 4; fx < z.x + z.w - 4; fx += 12) {
-          if (rand() > 0.55) {
-            ctx.fillStyle = rand() > 0.5 ? '#554336' : '#3b2e26';
-            ctx.fillRect(fx, fy, 6, 3);
+      if (isBp) {
+        ctx.fillStyle = '#091526';
+        ctx.fillRect(z.x - 4, z.y - 4, z.w + 8, z.h + 8);
+        ctx.strokeStyle = `${z.color}88`;
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(z.x - 3, z.y - 3, z.w + 6, z.h + 6);
+        ctx.fillStyle = '#0d1e34';
+        ctx.fillRect(z.x, z.y, z.w, z.h);
+      } else {
+        ctx.fillStyle = isInd ? '#080b0f' : '#140e0d';
+        ctx.fillRect(z.x - 6, z.y - 6, z.w + 12, z.h + 12);
+        ctx.fillStyle = isInd ? '#36404d' : '#5a4337';
+        ctx.fillRect(z.x - 4, z.y - 4, z.w + 8, z.h + 8);
+        ctx.fillStyle = isInd ? '#1b2129' : '#332620';
+        ctx.fillRect(z.x - 2, z.y - 2, z.w + 4, z.h + 4);
+        ctx.fillStyle = isInd ? '#282f38' : '#46372d';
+        ctx.fillRect(z.x, z.y, z.w, z.h);
+        // Delikatne płyty / kamienie posadzki w komorze
+        for (let fy = z.y + 4; fy < z.y + z.h - 4; fy += 10) {
+          for (let fx = z.x + 4; fx < z.x + z.w - 4; fx += 12) {
+            if (rand() > 0.55) {
+              ctx.fillStyle = isInd
+                ? rand() > 0.5
+                  ? '#343c47'
+                  : '#20262e'
+                : rand() > 0.5
+                ? '#554336'
+                : '#3b2e26';
+              ctx.fillRect(fx, fy, 6, 3);
+            }
           }
         }
       }
@@ -454,6 +653,7 @@ export class MinePixelRenderer {
     // 3. Droga z ubitego piachu:
     //    - prosta główna droga od prawej (524) w lewo aż do urwania się w stronę innego oddziału (~60)
     //    - skręt w górę (x = 248) pod plac rozładunkowy przy zasypie po prawej stronie Kołyski (K)
+    //    - połączenie w dół (x = 248, y = 322 → 620) i w prawo (y = 620) do rampy Firma (F)
     const r = CROSSING_ROAD;
     const drawSandRoadShapes = (width: number, color: string): void => {
       ctx.save();
@@ -477,27 +677,48 @@ export class MinePixelRenderer {
       ctx.moveTo(206, 322);
       ctx.quadraticCurveTo(248, 322, 248, 272);
       ctx.stroke();
+      // Połączenie głównej drogi (przejazd ↔ oddział) w dół do rampy Firma (F)
+      ctx.beginPath();
+      ctx.moveTo(206, 322);
+      ctx.quadraticCurveTo(248, 322, 248, 372);
+      ctx.lineTo(248, 578);
+      ctx.quadraticCurveTo(248, 620, 290, 620);
+      ctx.lineTo(396, 620);
+      ctx.stroke();
+      // Łagodne podcięcie prawego rogu rozjazdu (z przejazdu w dół do F)
+      ctx.beginPath();
+      ctx.moveTo(290, 322);
+      ctx.quadraticCurveTo(248, 322, 248, 372);
+      ctx.stroke();
       ctx.restore();
     };
 
-    // Ciepłe skalisto-ziemiste pobocze wyrobiska wokół piaskowej drogi i placu przy K (Stardew ochre dirt)
-    drawSandRoadShapes(56, '#18110e');
-    ctx.fillStyle = '#18110e';
+    // Pobocze i nawierzchnia drogi piaskowo-kamienistej (w INDUSTRIAL surowy kruszony dolomit/żwir, bez bajkowego pomarańczu!)
+    const roadEdgeDark = isBp ? '#0a1c33' : isInd ? '#0c0f14' : '#18110e';
+    const roadShoulder = isBp ? '#132b4a' : isInd ? '#353430' : '#4c3827';
+    const roadMain = isBp ? '#183354' : isInd ? '#4c4943' : '#73553a';
+    const roadYard = isBp ? '#1d3c62' : isInd ? '#57534c' : '#846244';
+
+    drawSandRoadShapes(56, roadEdgeDark);
+    ctx.fillStyle = roadEdgeDark;
     ctx.fillRect(220, 152, 58, 134);
+    ctx.fillRect(349, 585, 54, 70);
 
-    // Zewnętrzna ciemniejsza warstwa ubitej ziemi
-    drawSandRoadShapes(50, '#4c3827');
-    ctx.fillStyle = '#4c3827';
+    // Zewnętrzna ciemniejsza warstwa ubitej ziemi / kruszywa
+    drawSandRoadShapes(50, roadShoulder);
+    ctx.fillStyle = roadShoulder;
     ctx.fillRect(222, 156, 54, 126);
+    ctx.fillRect(351, 587, 50, 66);
 
-    // Główna nawierzchnia z ciepłego złocisto-ochrowego piachu / żwiru
-    drawSandRoadShapes(44, '#73553a');
-    ctx.fillStyle = '#73553a';
+    // Główna nawierzchnia drogi kamienisto-piaskowej
+    drawSandRoadShapes(44, roadMain);
+    ctx.fillStyle = roadMain;
     ctx.fillRect(223, 159, 51, 120);
 
-    // Plac manewrowy dla ładowarki przed otwartym zsypem po prawej stronie K
-    ctx.fillStyle = '#846244';
+    // Plac manewrowy dla ładowarki przed otwartym zsypem po prawej stronie K oraz plac przy rampie Firma (F)
+    ctx.fillStyle = roadYard;
     ctx.fillRect(223, 174, 48, 92);
+    ctx.fillRect(352, 588, 48, 64);
 
     // Nierówna faktura piachu i kamyków (deterministycznie)
     const isOnSandRoad = (px: number, py: number): boolean => {
@@ -508,10 +729,17 @@ export class MinePixelRenderer {
         const dy = Math.max(0, 300 - py);
         if (dx <= 50 && dy <= 28) return true;
       }
+      if (px >= 226 && px <= 270 && py >= 322 && py <= 642) return true;
+      if (px >= 226 && px <= 400 && py >= 598 && py <= 642) return true;
+      if (px >= 352 && px <= 400 && py >= 588 && py <= 652) return true;
       return false;
     };
-    const sandTones = ['#8c6a4a', '#5d442e', '#9e7c58', '#4f3a27', '#b2936c'];
-    for (let py = 156; py <= 346; py += 2) {
+    const sandTones = isBp
+      ? ['#24466e', '#142c47', '#2c5380', '#162f4d', '#335f91']
+      : isInd
+      ? ['#5c5850', '#3d3b36', '#6b665c', '#33312d', '#787267']
+      : ['#8c6a4a', '#5d442e', '#9e7c58', '#4f3a27', '#b2936c'];
+    for (let py = 156; py <= 654; py += 2) {
       for (let px = 60; px <= r.x + r.w; px += 2) {
         if (!isOnSandRoad(px, py)) continue;
         const v = rand();
@@ -529,11 +757,11 @@ export class MinePixelRenderer {
       ctx.fillRect(px, py, 2, 1);
     }
 
-    // Subtelne ciemniejsze koleiny po kołach: prosto na oddział i w skręt pod K
+    // Głębsze koleiny po kołach: prosto na oddział, w skręt pod K oraz w dół do rampy Firma (F)
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(54, 37, 23, 0.45)';
+    ctx.strokeStyle = 'rgba(36, 23, 13, 0.58)';
     ctx.lineWidth = 4;
     for (const off of [-10, 10]) {
       // Główny ciąg prosto w lewo
@@ -546,6 +774,15 @@ export class MinePixelRenderer {
       ctx.moveTo(304, 322 + off);
       ctx.quadraticCurveTo(248 - off, 322 + off, 248 - off, 272);
       ctx.lineTo(248 - off, 174);
+      ctx.stroke();
+      // Odgałęzienie od oddziału w dół do rampy Firma (F)
+      ctx.beginPath();
+      ctx.moveTo(74, 322 + off);
+      ctx.lineTo(206, 322 + off);
+      ctx.quadraticCurveTo(248 - off, 322 + off, 248 - off, 372);
+      ctx.lineTo(248 - off, 578);
+      ctx.quadraticCurveTo(248 - off, 620 + off, 290, 620 + off);
+      ctx.lineTo(388, 620 + off);
       ctx.stroke();
     }
     // Delikatny jaśniejszy wałek ubitego piachu pośrodku między koleinami
@@ -560,6 +797,12 @@ export class MinePixelRenderer {
     ctx.quadraticCurveTo(248, 322, 248, 272);
     ctx.lineTo(248, 174);
     ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(248, 372);
+    ctx.lineTo(248, 578);
+    ctx.quadraticCurveTo(248, 620, 290, 620);
+    ctx.lineTo(388, 620);
+    ctx.stroke();
     ctx.restore();
 
     // Postrzępione grudki piachu na przejściu w ciepłą skałę
@@ -573,17 +816,26 @@ export class MinePixelRenderer {
     }
 
     // Naturalne urwanie i zanikanie drogi po lewej stronie (wyjazd na inny oddział)
+    const fadeRgb = isBp ? '6, 12, 22' : isInd ? '15, 19, 24' : '33, 24, 23';
     const fadeGrad = ctx.createLinearGradient(54, 0, 128, 0);
-    fadeGrad.addColorStop(0, 'rgba(33, 24, 23, 1)');
-    fadeGrad.addColorStop(0.55, 'rgba(33, 24, 23, 0.65)');
-    fadeGrad.addColorStop(1, 'rgba(33, 24, 23, 0)');
+    fadeGrad.addColorStop(0, `rgba(${fadeRgb}, 1)`);
+    fadeGrad.addColorStop(0.55, `rgba(${fadeRgb}, 0.65)`);
+    fadeGrad.addColorStop(1, `rgba(${fadeRgb}, 0)`);
     ctx.fillStyle = fadeGrad;
     ctx.fillRect(52, 292, 78, 60);
     // Rozsypane końcowe grudki przy urwaniu drogi
     for (let i = 0; i < 22; i++) {
       const fx = 66 + Math.floor(rand() * 44);
       const fy = 298 + Math.floor(rand() * 48);
-      ctx.fillStyle = rand() > 0.5 ? '#4c3827' : '#2c2018';
+      ctx.fillStyle = isBp
+        ? '#142c47'
+        : isInd
+        ? rand() > 0.5
+          ? '#353430'
+          : '#1e2228'
+        : rand() > 0.5
+        ? '#4c3827'
+        : '#2c2018';
       ctx.fillRect(fx, fy, 3, 2);
     }
 
@@ -614,6 +866,71 @@ export class MinePixelRenderer {
     ctx.fillRect(944, 790, 2, 4);
     ctx.fillRect(982, 790, 8, 4);
 
+    // 3b1b. Droga dojazdowa łukiem zza prawej krawędzi mapy + Dobudówka Komory Paliw (KP) (nie wchodzi na torowisko!)
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const drawKpRoadPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(1108, 632);
+      ctx.quadraticCurveTo(1052, 646, 1052, 724);
+      ctx.quadraticCurveTo(1052, 794, 1108, 806);
+    };
+    drawKpRoadPath();
+    ctx.strokeStyle = '#3b2c1e';
+    ctx.lineWidth = 44;
+    ctx.stroke();
+    drawKpRoadPath();
+    ctx.strokeStyle = '#735a42';
+    ctx.lineWidth = 38;
+    ctx.stroke();
+    // Koleiny i drobne kamienie na ubitej piaskowej drodze paliwiaków
+    drawKpRoadPath();
+    ctx.strokeStyle = '#5c4632';
+    ctx.lineWidth = 10;
+    ctx.setLineDash([5, 9]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Dobudówka stacji paliw przy ścianie KP
+    ctx.fillStyle = '#18110e';
+    ctx.fillRect(991, 666, 36, 122);
+    ctx.fillStyle = '#3f352e';
+    ctx.fillRect(993, 668, 32, 118);
+    // Płyty posadzki w dobudówce KP
+    ctx.fillStyle = '#312822';
+    for (let py = 682; py < 784; py += 16) {
+      ctx.fillRect(993, py, 32, 1);
+    }
+    // Pasy ostrzegawcze przy stanowisku tankowania
+    for (let sy = 680; sy < 776; sy += 10) {
+      ctx.fillStyle = Math.floor((sy - 680) / 10) % 2 === 0 ? '#facc15' : '#1f1916';
+      ctx.fillRect(1024, sy, 3, 6);
+    }
+    // Dystrybutor paliwa i olejów (przy ścianie między KP a stanowiskiem tankowania)
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(997, 710, 14, 24);
+    ctx.fillStyle = '#d97706';
+    ctx.fillRect(998, 711, 12, 22);
+    ctx.fillStyle = '#fef3c7';
+    ctx.fillRect(1000, 714, 8, 6); // licznik litrów
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(1000, 723, 8, 7);
+    // Beczki z olejem silnikowym (zielona) i HV (niebieska)
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(997, 676, 10, 10);
+    ctx.fillRect(997, 689, 10, 10);
+    ctx.fillStyle = '#15803d';
+    ctx.fillRect(998, 677, 8, 8);
+    ctx.fillStyle = '#0369a1';
+    ctx.fillRect(998, 690, 8, 8);
+    // Gaśnica przy dystrybutorze KP
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(1000, 744, 5, 8);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(1001, 746, 3, 2);
+
     // 3b2. Słupki dwóch szlabanów przejazdu drogowego (pod T2 i nad F1) oraz podstawa sygnalizatora
     ctx.fillStyle = '#18110e';
     for (const by of [CROSSING_BARRIERS.topY, CROSSING_BARRIERS.bottomY]) {
@@ -630,52 +947,65 @@ export class MinePixelRenderer {
     ctx.lineTo(RZAPIE_GATE.x - 5, RZAPIE_GATE.y + 5);
     ctx.stroke();
 
-    // 4. Ciepły tłuczeń / żwir (podsypka) pod torami
+    // 4. Tłuczeń / podsypka pod torami (szary granit dla INDUSTRIAL, schematyczny dla BLUEPRINT)
     for (const e of BAKED_EDGES) {
       ctx.beginPath();
       e.samples.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.strokeStyle = '#2d2522';
-      ctx.lineWidth = 14;
+      ctx.strokeStyle = isBp ? '#0a1626' : isInd ? '#101317' : '#1b1513';
+      ctx.lineWidth = 15.5;
+      ctx.stroke();
+      ctx.strokeStyle = isBp ? '#132640' : isInd ? '#1f242c' : '#2f2622';
+      ctx.lineWidth = 13.5;
       ctx.stroke();
     }
     // Kamyczki tłucznia wzdłuż podsypki
-    for (const e of BAKED_EDGES) {
-      for (let d = 3; d < e.length; d += 5) {
-        if (rand() < 0.5) continue;
-        const s = sampleEdge(e.id, d);
-        const side = (rand() > 0.5 ? 1 : -1) * (5 + rand() * 2);
-        ctx.fillStyle = rand() > 0.5 ? '#594c44' : '#211a17';
-        ctx.fillRect(
-          Math.round(s.x + Math.cos(s.angle + Math.PI / 2) * side),
-          Math.round(s.y + Math.sin(s.angle + Math.PI / 2) * side),
-          1,
-          1
-        );
+    if (!isBp) {
+      for (const e of BAKED_EDGES) {
+        for (let d = 2; d < e.length; d += 4) {
+          if (rand() < 0.38) continue;
+          const s = sampleEdge(e.id, d);
+          const side = (rand() > 0.5 ? 1 : -1) * (4.2 + rand() * 3.1);
+          const tone = rand();
+          ctx.fillStyle = isInd
+            ? tone > 0.68
+              ? '#525b66'
+              : tone > 0.34
+              ? '#343b45'
+              : '#14181e'
+            : tone > 0.68
+            ? '#695c53'
+            : tone > 0.34
+            ? '#4a3f38'
+            : '#1d1614';
+          ctx.fillRect(
+            s.x + Math.cos(s.angle + Math.PI / 2) * side,
+            s.y + Math.sin(s.angle + Math.PI / 2) * side,
+            1.2,
+            1.1
+          );
+        }
       }
     }
 
-    // 5. Drewniane podkłady cedrowe z jasną krawędzią i gwoździami szynowymi
+    // 5. Podkłady torowe (ciemne przemysłowe impregnowane w INDUSTRIAL, techniczne w BLUEPRINT, cedrowe w CLASSIC)
     for (const e of BAKED_EDGES) {
       for (let d = 2; d < e.length; d += 6) {
         const s = sampleEdge(e.id, d);
         const nx = Math.cos(s.angle + Math.PI / 2) * 5.8;
         const ny = Math.sin(s.angle + Math.PI / 2) * 5.8;
-        // Cień podkładu
-        ctx.strokeStyle = '#241811';
+        ctx.strokeStyle = isBp ? '#0d2138' : isInd ? '#12151a' : '#241811';
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.moveTo(Math.round(s.x - nx), Math.round(s.y - ny + 0.8));
         ctx.lineTo(Math.round(s.x + nx), Math.round(s.y + ny + 0.8));
         ctx.stroke();
-        // Główna belka drewniana
-        ctx.strokeStyle = '#6c472c';
+        ctx.strokeStyle = isBp ? '#22446b' : isInd ? '#3c3a39' : '#6c472c';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(Math.round(s.x - nx), Math.round(s.y - ny));
         ctx.lineTo(Math.round(s.x + nx), Math.round(s.y + ny));
         ctx.stroke();
-        // Ciepły refleks drewna
-        ctx.strokeStyle = '#8b5e3b';
+        ctx.strokeStyle = isBp ? '#38bdf844' : isInd ? '#57534e' : '#8b5e3b';
         ctx.lineWidth = 0.8;
         ctx.beginPath();
         ctx.moveTo(Math.round(s.x - nx * 0.65), Math.round(s.y - ny * 0.65));
@@ -720,9 +1050,9 @@ export class MinePixelRenderer {
           ctx.lineWidth = width;
           ctx.stroke();
         };
-        traceRail(0.6, '#1e1715', 2.2);
-        traceRail(0, '#8d99a6', 1.4);
-        traceRail(-0.2, '#e2e8ef', 0.65);
+        traceRail(0.65, '#191210', 2.3);
+        traceRail(0, '#8e9aa8', 1.45);
+        traceRail(-0.22, '#f1f5f9', 0.72);
       }
     }
 
@@ -915,13 +1245,22 @@ export class MinePixelRenderer {
     ctx.fillStyle = '#fde047';
     ctx.fillRect(149, 163, 25, 2);
 
-    // Prawa podpora suwnicy nad torem K
+    // Prawa podpora suwnicy nad torem K i WYSIĘGNIK połączony z torem K i wyjazdem z drogi przejazdowej!
     ctx.fillStyle = '#18110e';
     ctx.fillRect(196, 159, 6, 10);
+    ctx.fillRect(262, 188, 6, 10);
+    ctx.fillRect(262, 224, 6, 10);
     ctx.fillStyle = '#7a685c';
     ctx.fillRect(197, 160, 4, 8);
+    ctx.fillRect(263, 189, 4, 8);
+    ctx.fillRect(263, 225, 4, 8);
     ctx.fillStyle = '#facc15';
     ctx.fillRect(198, 161, 2, 2);
+
+    // Szyny suwnicy połączone z torem K w stronę podjazdu z drogi przejazdowej
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.85)';
+    ctx.fillRect(172, 191, 94, 3);
+    ctx.fillRect(172, 226, 94, 3);
 
     // Zwarta komora podnośnika / kołyski (K)
     ctx.fillStyle = '#2b211c';
@@ -1117,6 +1456,63 @@ export class MinePixelRenderer {
       ctx.fillStyle = Math.floor((ky - 792) / 8) % 2 === 0 ? '#f59e0b' : '#261b16';
       ctx.fillRect(771, ky, 3, 5);
     }
+
+    // Sprzęt warsztatowy na hali Wydawki (W): spawarka, butle z gazem, gaśnica, stół ślusarski
+    // 1. Spawarka na kółkach (niebiesko-żółta z przewodami przy północnej krawędzi kanału)
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(688, 792, 13, 10);
+    ctx.fillStyle = '#1d4ed8';
+    ctx.fillRect(689, 793, 11, 8);
+    ctx.fillStyle = '#60a5fa';
+    ctx.fillRect(689, 793, 11, 2);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(691, 796, 4, 3); // panel pokręteł
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(696, 796, 3, 3); // gniazda kabli
+    // Przewód spawalniczy w stronę kanału
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(698, 801);
+    ctx.quadraticCurveTo(702, 809, 706, 814);
+    ctx.stroke();
+
+    // 2. Butle gazowe (tlen + acetylen) w stojaku obok spawarki
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(704, 791, 9, 10);
+    ctx.fillStyle = '#0284c7'; // niebieska butla (tlen)
+    ctx.fillRect(705, 792, 3, 8);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(706, 792, 1, 2);
+    ctx.fillStyle = '#b45309'; // brązowo-żółta butla (acetylen)
+    ctx.fillRect(709, 792, 3, 8);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(710, 792, 1, 2);
+
+    // 3. Gaśnica czerwona (na południowej ścianie hali przy przejściu)
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(689, 867, 7, 11);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(690, 869, 5, 8);
+    ctx.fillStyle = '#f87171';
+    ctx.fillRect(691, 870, 1, 6);
+    ctx.fillStyle = '#f8fafc'; // biała etykieta
+    ctx.fillRect(691, 872, 3, 2);
+    ctx.fillStyle = '#1f2937'; // zawór i dysza
+    ctx.fillRect(691, 867, 3, 2);
+    ctx.fillRect(694, 868, 2, 1);
+
+    // 4. Stół ślusarski z imadłem i narzędziami (południowo-wschodni róg hali)
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(703, 868, 22, 10);
+    ctx.fillStyle = '#6b4c35';
+    ctx.fillRect(704, 869, 20, 8);
+    ctx.fillStyle = '#8b6548';
+    ctx.fillRect(704, 869, 20, 2);
+    ctx.fillStyle = '#94a3b8'; // klucze / imadło na stole
+    ctx.fillRect(707, 872, 4, 2);
+    ctx.fillRect(714, 871, 6, 1);
+    ctx.fillRect(716, 874, 5, 1);
 
     // Prawa podpora suwnicy poza skrajnią toru W
     ctx.fillStyle = '#18110e';
@@ -1315,9 +1711,25 @@ export class MinePixelRenderer {
     ctx.fillRect(1046, 937, 2, 1);
 
     // Półprzezroczysta złota obwódka podkreślająca strefę startową Z
-    ctx.strokeStyle = 'rgba(253, 224, 71, 0.55)';
+    ctx.strokeStyle = isBp ? 'rgba(56, 189, 248, 0.7)' : 'rgba(253, 224, 71, 0.55)';
     ctx.lineWidth = 1;
     ctx.strokeRect(975.5, 889.5, 91, 63);
+
+    // Chłodny przemysłowy filtr kolorystyczny dla spójności wnętrz hal w trybie INDUSTRIAL / BLUEPRINT
+    if (isInd) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'color';
+      ctx.fillStyle = 'rgba(28, 38, 52, 0.24)';
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+      ctx.restore();
+    } else if (isBp) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'color';
+      ctx.fillStyle = 'rgba(14, 52, 92, 0.48)';
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+      ctx.restore();
+    }
+    ctx.restore();
   }
 
   public fitCamera(viewW: number, viewH: number): CameraState {
@@ -1382,6 +1794,12 @@ export class MinePixelRenderer {
     if (onTopBarrier || onBotBarrier || onSignal) {
       return { kind: 'crossing', id: 'crossing_barriers' };
     }
+    // 1d. Punkty sprężonego powietrza (przedmuchiwanie zapylonych rozjazdów)
+    for (const ap of AIR_POINTS) {
+      if (Math.hypot(ap.x - wx, ap.y - wy) <= 10) {
+        return { kind: 'air_point', id: ap.id };
+      }
+    }
     // 2. Rozjazdy (zwrotnice)
     for (const def of SWITCH_DEFS) {
       const n = getNode(def.nodeId);
@@ -1396,7 +1814,7 @@ export class MinePixelRenderer {
     // 2c. Lokomotywa LDS (rozróżnienie na przód i tył — do wsiadania / zmiany kabiny!)
     const lx = wx - engine.loco.worldX;
     const ly = wy - engine.loco.worldY;
-    if (Math.hypot(lx, ly) <= 16) {
+    if (Math.hypot(lx, ly) <= 19) {
       const proj = lx * Math.cos(engine.loco.angle) + ly * Math.sin(engine.loco.angle);
       return { kind: proj >= 0 ? 'loco_front' : 'loco_rear', id: 'loco' };
     }
@@ -1427,8 +1845,9 @@ export class MinePixelRenderer {
     cam: CameraState,
     engine: MineGameEngine
   ): void {
-    // Tło poza mapą (ciepła ciemna skała / espresso)
-    ctx.fillStyle = '#140f10';
+    // Tło poza mapą dopasowane do stylu graficznego
+    ctx.fillStyle =
+      this.style === 'BLUEPRINT' ? '#040911' : this.style === 'INDUSTRIAL' ? '#090c10' : '#140f10';
     ctx.fillRect(0, 0, viewW, viewH);
 
     const shakeX = engine.shakeAmount > 0 ? (Math.random() - 0.5) * engine.shakeAmount * 2 : 0;
@@ -1438,21 +1857,28 @@ export class MinePixelRenderer {
     ctx.translate(Math.round(viewW / 2 + shakeX), Math.round(viewH / 2 + shakeY));
     ctx.scale(cam.zoom, cam.zoom);
     ctx.translate(-Math.round(cam.x), -Math.round(cam.y));
-    ctx.imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
-    // 1. Statyczna mapa pikselowa
-    ctx.drawImage(this.bgCanvas, 0, 0);
+    // 1. Statyczna mapa 2× HD
+    ctx.drawImage(this.bgCanvas, 0, 0, WORLD_W, WORLD_H);
 
     // 2. Odcinki uszkodzone / zużyte (wyrwy w torowisku!)
     this.drawTrackConditions(ctx, engine);
 
-    // 3. Maszyna na wywrocie W (jeśli aktywna)
+    // 3. Maszyna na kanale Wydawki (W) + załoga + dobudówka KP + sygnalista w budce Szybu S
     if (engine.wywrotMachine.active) {
       this.drawWywrotMachine(ctx, engine);
     }
+    this.drawWydawkaCrew(ctx, engine);
+    this.drawKpFuelStation(ctx, engine);
+    this.drawFRampLand(ctx, engine);
+    this.drawKCraneAndVehicle(ctx, engine);
+    this.drawShaftSignalman(ctx, engine);
 
-    // 4. Rozsypane ładunki
+    // 4. Rozsypane ładunki + pył na rozjazdach i punkty sprężonego powietrza
     this.drawSpills(ctx, engine);
+    this.drawDustAndAirPoints(ctx, engine);
 
     // 5. Podświetlenie ułożonych dróg na rozjazdach + same zwrotnice + bramy S/KP, kołowrót i szlabany
     this.drawSwitches(ctx, engine);
@@ -1460,7 +1886,8 @@ export class MinePixelRenderer {
     this.drawKpGates(ctx, engine);
     this.drawCrossingBarriersAndSignal(ctx, engine);
 
-    // 6. Wagony / cysterny / kontenery
+    // 6. Wagony / cysterny / kontenery + widoczne haki/sprzęgi między LDS a składem
+    this.drawCouplingHooks(ctx, engine);
     for (const car of engine.cars) {
       this.drawCar(ctx, car, engine);
     }
@@ -1489,6 +1916,23 @@ export class MinePixelRenderer {
     this.drawHoverHint(ctx, engine);
 
     ctx.restore();
+
+    // 13. Subtelna kinowa winieta krawędzi podziemia
+    if (this.style !== 'BLUEPRINT') {
+      const vigRadius = Math.hypot(viewW, viewH) * 0.56;
+      const vig = ctx.createRadialGradient(
+        viewW * 0.5,
+        viewH * 0.5,
+        vigRadius * 0.42,
+        viewW * 0.5,
+        viewH * 0.5,
+        vigRadius
+      );
+      vig.addColorStop(0, 'rgba(6, 4, 5, 0)');
+      vig.addColorStop(1, this.style === 'INDUSTRIAL' ? 'rgba(4, 7, 12, 0.46)' : 'rgba(6, 4, 5, 0.38)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, viewW, viewH);
+    }
   }
 
   private drawTrackConditions(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
@@ -1851,6 +2295,115 @@ export class MinePixelRenderer {
     ctx.fillRect(signalX - 2, signalY + 2, 4, 4);
   }
 
+  private drawCouplingHooks(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
+    const drawLink = (ax: number, ay: number, bx: number, by: number) => {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 4 || dist > 56) return;
+      const mx = (ax + bx) / 2;
+      const my = (ay + by) / 2;
+
+      ctx.save();
+      // Ciemny obrys łańcucha/cięgna
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+
+      // Stalowe ogniwa sprzęgu / haka
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Widoczny żeliwny hak/sworzeń na środku połączenia
+      ctx.fillStyle = '#140e0c';
+      ctx.fillRect(Math.round(mx - 3), Math.round(my - 3), 6, 6);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 4, 4);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(Math.round(mx - 1), Math.round(my - 1), 2, 1);
+      ctx.restore();
+    };
+
+    const front = engine.cars
+      .filter((c) => c.coupledToLoco && c.slotIndex < 0)
+      .sort((a, b) => b.slotIndex - a.slotIndex); // -1, -2, -3...
+    const rear = engine.cars
+      .filter((c) => c.coupledToLoco && c.slotIndex > 0)
+      .sort((a, b) => a.slotIndex - b.slotIndex); // 1, 2, 3...
+
+    const lx = engine.loco.worldX;
+    const ly = engine.loco.worldY;
+
+    if (front.length > 0) {
+      drawLink(lx, ly, front[0].worldX, front[0].worldY);
+      for (let i = 1; i < front.length; i++) {
+        drawLink(front[i - 1].worldX, front[i - 1].worldY, front[i].worldX, front[i].worldY);
+      }
+    }
+    if (rear.length > 0) {
+      drawLink(lx, ly, rear[0].worldX, rear[0].worldY);
+      for (let i = 1; i < rear.length; i++) {
+        drawLink(rear[i - 1].worldX, rear[i - 1].worldY, rear[i].worldX, rear[i].worldY);
+      }
+    }
+
+    // Długi nielegalny ŁAŃCUCH do wekslowania między sąsiednimi torami!
+    if (engine.chainCarId) {
+      const target = engine.cars.find((c) => c.id === engine.chainCarId);
+      if (target) {
+        const strained = Math.abs(engine.loco.speed) > 1.5;
+        ctx.save();
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 4.6;
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(target.worldX, target.worldY);
+        ctx.stroke();
+
+        ctx.strokeStyle = strained ? '#f97316' : '#cbd5e1';
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(target.worldX, target.worldY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Czerwono-pomarańczowy hak na obu końcach łańcucha
+        for (const [hx, hy] of [
+          [lx, ly],
+          [target.worldX, target.worldY],
+        ]) {
+          ctx.fillStyle = '#140e0c';
+          ctx.fillRect(Math.round(hx - 3), Math.round(hy - 3), 6, 6);
+          ctx.fillStyle = '#f97316';
+          ctx.fillRect(Math.round(hx - 2), Math.round(hy - 2), 4, 4);
+        }
+        ctx.restore();
+      }
+    } else if (engine.chainMode) {
+      // Zasięg łańcucha (88 px) widoczny wokół lokomotywy przy wybieraniu wagonu
+      ctx.save();
+      ctx.strokeStyle = 'rgba(249, 115, 22, 0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.arc(lx, ly, 88, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+
   private drawCar(
     ctx: CanvasRenderingContext2D,
     car: MineGameEngine['cars'][number],
@@ -1863,9 +2416,9 @@ export class MinePixelRenderer {
     ctx.translate(Math.round(car.worldX), Math.round(car.worldY));
     ctx.rotate(car.angle);
 
-    // Miękki uziemiony cień pod wagonem
-    ctx.fillStyle = 'rgba(20, 12, 10, 0.45)';
-    ctx.fillRect(-10, -4, 21, 11);
+    // Głębszy uziemiony cień kontaktowy pod wagonem
+    ctx.fillStyle = 'rgba(8, 5, 4, 0.65)';
+    ctx.fillRect(-9, -2, 21, 11);
 
     // Sprzęgi / zderzaki z ciemnym konturem
     ctx.fillStyle = '#18110e';
@@ -1909,6 +2462,45 @@ export class MinePixelRenderer {
         ctx.fillStyle = '#fde047';
         ctx.fillRect(-2, -2, 4, 4);
       }
+    } else if (def.visual === 'timber') {
+      // Drzewiarka z kłonicami (kaszty, rolki, rury GW, długie stojaki GA wystające poza obrys!)
+      ctx.fillStyle = '#18110e';
+      ctx.fillRect(-10, -6, 20, 12);
+      ctx.fillStyle = '#4e331e';
+      ctx.fillRect(-9, -5, 18, 10);
+      const longOverhang = car.cargo === 'STOJAKI' || car.cargo === 'RURY_GW';
+      const lx = longOverhang ? -13 : -8;
+      const lw = longOverhang ? 26 : 16;
+      // Ładunek długi (stojaki / rury / kaszty / rolki)
+      ctx.fillStyle = '#140e0c';
+      ctx.fillRect(lx - 1, -4, lw + 2, 8);
+      ctx.fillStyle = def.color;
+      ctx.fillRect(lx, -3, lw, 6);
+      ctx.fillStyle = def.accent;
+      ctx.fillRect(lx, -3, lw, 1);
+      ctx.fillRect(lx, 0, lw, 1);
+      // Kłonice stalowe drzewiarki
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(-7, -5, 2, 2);
+      ctx.fillRect(5, -5, 2, 2);
+      ctx.fillRect(-7, 3, 2, 2);
+      ctx.fillRect(5, 3, 2, 2);
+    } else if (def.visual === 'minecar') {
+      // Górniczy wóz kopalniany z burtami (obudowy bez blach / 4 wozy Rząpia!)
+      ctx.fillStyle = '#18110e';
+      ctx.fillRect(-10, -6, 20, 12);
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(-9, -5, 18, 10);
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(-9, -5, 18, 2);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(-7, -3, 14, 6);
+      if (car.cargo !== 'WOZ_RZAPIE_PUSTY') {
+        ctx.fillStyle = def.color;
+        ctx.fillRect(-6, -2, 12, 4);
+        ctx.fillStyle = def.accent;
+        ctx.fillRect(-4, -2, 8, 2);
+      }
     } else if (def.visual === 'hopper') {
       ctx.fillStyle = '#18110e';
       ctx.fillRect(-10, -6, 20, 12);
@@ -1935,6 +2527,47 @@ export class MinePixelRenderer {
       if (car.cargo === 'PUSTY') {
         ctx.strokeStyle = '#5a4332';
         ctx.strokeRect(-8, -4, 16, 8);
+      } else if (car.cargo === 'OPONY_MASZYNY') {
+        // Wielkie czarne opony górnicze ułożone na platformie
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(-7, -4, 6, 8);
+        ctx.fillRect(1, -4, 6, 8);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(-6, -3, 4, 6);
+        ctx.fillRect(2, -3, 4, 6);
+        ctx.fillStyle = '#140e0c';
+        ctx.fillRect(-5, -2, 2, 4);
+        ctx.fillRect(3, -2, 2, 4);
+        // Pasy spinające
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(-4, -5, 1, 10);
+        ctx.fillRect(4, -5, 1, 10);
+      } else if (car.cargo === 'CZESCI_MASZYNY') {
+        // Pocięte stalowo-żółte elementy maszyny górniczej na platformie
+        ctx.fillStyle = '#140e0c';
+        ctx.fillRect(-8, -4, 9, 8);
+        ctx.fillRect(1, -4, 7, 8);
+        ctx.fillStyle = '#d97706';
+        ctx.fillRect(-7, -3, 7, 6);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(2, -3, 5, 6);
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(-6, -2, 4, 2);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(3, -2, 3, 2);
+        // Ślady cięcia palnikiem
+        ctx.fillStyle = '#f97316';
+        ctx.fillRect(0, -3, 1, 6);
+      } else if (car.cargo === 'KOSTKA_BETON' || car.cargo === 'ZAPRAWA' || car.cargo === 'KLEJ') {
+        // 2–3 wyraźne palety na platformie
+        for (const px of [-7, -2, 3]) {
+          ctx.fillStyle = '#140e0c';
+          ctx.fillRect(px, -4, 5, 8);
+          ctx.fillStyle = def.color;
+          ctx.fillRect(px + 1, -3, 3, 6);
+          ctx.fillStyle = def.accent;
+          ctx.fillRect(px + 1, -3, 3, 2);
+        }
       } else {
         ctx.fillStyle = '#18110e';
         ctx.fillRect(-7, -5, 6, 10);
@@ -1969,99 +2602,248 @@ export class MinePixelRenderer {
     }
 
     ctx.restore();
+
+    // Mała plakietka oddziału (np. G1, T1, GA, GW, C8, R) nad wagonem
+    if (car.department) {
+      ctx.save();
+      ctx.font = 'bold 7px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(9, 12, 17, 0.85)';
+      ctx.fillRect(Math.round(car.worldX - 8), Math.round(car.worldY - 14), 16, 8);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(car.department, Math.round(car.worldX), Math.round(car.worldY - 8));
+      ctx.restore();
+    }
   }
 
   private drawLocomotive(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
     const l = engine.loco;
     ctx.save();
     ctx.translate(Math.round(l.worldX), Math.round(l.worldY));
-    ctx.rotate(l.angle);
+    ctx.rotate(l.angle + (l.derailed ? 0.28 : 0));
+    ctx.scale(1.18, 1.18);
 
-    // Miękki cień
-    ctx.fillStyle = 'rgba(20, 12, 10, 0.5)';
-    ctx.fillRect(-13, -5, 27, 13);
+    // Miękki wielowarstwowy cień kontaktowy pod lokomotywą
+    ctx.fillStyle = 'rgba(6, 4, 3, 0.38)';
+    ctx.beginPath();
+    ctx.ellipse(0.5, 2.2, 17, 8.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(8, 5, 4, 0.6)';
+    ctx.beginPath();
+    ctx.roundRect(-14.5, -5.5, 29, 12.5, 2.5);
+    ctx.fill();
 
-    // Wyraźny ciemny kontur całej lokomotywy
-    ctx.fillStyle = '#18110e';
-    ctx.fillRect(-15, -6, 30, 12);
-    ctx.fillRect(-13, -7, 26, 14);
+    // Tarcze zderzaków i ucho sprzęgu na obu końcach
+    ctx.fillStyle = '#1c1917';
+    for (const endX of [-15.8, 14.2]) {
+      ctx.fillRect(endX, -4.4, 1.6, 2.4);
+      ctx.fillRect(endX, 2.0, 1.6, 2.4);
+    }
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(-16.1, -0.9, 1.8, 1.8);
+    ctx.fillRect(14.3, -0.9, 1.8, 1.8);
 
-    // Zderzaki żeliwne
-    ctx.fillStyle = '#3d332f';
-    ctx.fillRect(-14, -5, 2, 10);
-    ctx.fillRect(12, -5, 2, 10);
+    // Zewnętrzny kontur i rama podwozia
+    ctx.fillStyle = '#140f0c';
+    ctx.beginPath();
+    ctx.roundRect(-14.8, -6.5, 29.6, 13, 2);
+    ctx.fill();
+    ctx.fillStyle = '#2c2521';
+    ctx.beginPath();
+    ctx.roundRect(-13.8, -5.7, 27.6, 11.4, 1.5);
+    ctx.fill();
 
-    // Rama podwozia
-    ctx.fillStyle = '#29211d';
-    ctx.fillRect(-12, -6, 24, 12);
+    // Zderzaki żeliwne z żółto-czarnymi ukośnymi pasami ostrzegawczymi
+    for (const bx of [-13.6, 11.6]) {
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(bx, -5.2, 2, 10.4);
+      ctx.fillStyle = '#18110e';
+      for (let sy = -5; sy < 5.2; sy += 2.6) {
+        ctx.beginPath();
+        ctx.moveTo(bx, sy);
+        ctx.lineTo(bx + 2, sy + 1.1);
+        ctx.lineTo(bx + 2, sy + 2.3);
+        ctx.lineTo(bx, sy + 1.2);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
 
-    // Ciepła żółto-bursztynowa karoseria LDS (Stardew palette!)
-    ctx.fillStyle = '#b45309';
-    ctx.fillRect(-11, -5, 22, 10);
-    ctx.fillStyle = '#eab308';
-    ctx.fillRect(-10, -4, 20, 8);
-    ctx.fillStyle = '#fde047';
-    ctx.fillRect(-10, -4, 20, 2);
+    // Gradientowa żółto-bursztynowa karoseria LDS
+    const bodyGrad = ctx.createLinearGradient(0, -5.2, 0, 5.2);
+    bodyGrad.addColorStop(0, '#fef08a');
+    bodyGrad.addColorStop(0.22, '#facc15');
+    bodyGrad.addColorStop(0.68, '#eab308');
+    bodyGrad.addColorStop(1, '#9a4a06');
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.roundRect(-11.4, -5.1, 22.8, 10.2, 1.2);
+    ctx.fill();
+
+    // Ciemna obwódka pokrywy silnika
+    ctx.strokeStyle = 'rgba(24, 17, 14, 0.55)';
+    ctx.lineWidth = 0.6;
+    ctx.strokeRect(-11, -4.7, 22, 9.4);
+
+    // Metaliczne poręcze boczne (handrails)
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 0.55;
+    ctx.beginPath();
+    ctx.moveTo(-4.2, -5.1);
+    ctx.lineTo(4.2, -5.1);
+    ctx.moveTo(-4.2, 5.1);
+    ctx.lineTo(4.2, 5.1);
+    ctx.stroke();
 
     const inFront = engine.operator.inLoco && engine.operator.cabSide === 'front';
     const inRear = engine.operator.inLoco && engine.operator.cabSide === 'rear';
 
-    // Tylna kabina
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(-10, -4, 6, 8);
-    ctx.fillStyle = inRear ? '#fde68a' : '#26323e';
-    ctx.fillRect(-9, -3, 4, 6);
-    if (inRear) {
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(-8, -1, 2, 2);
+    const drawCab = (cabX: number, winX: number, active: boolean, sideSign: 1 | -1) => {
+      // Fazowany dach kabiny
+      const cabGrad = ctx.createLinearGradient(cabX, -4.5, cabX, 4.5);
+      cabGrad.addColorStop(0, '#fde047');
+      cabGrad.addColorStop(0.55, '#eab308');
+      cabGrad.addColorStop(1, '#b45309');
+      ctx.fillStyle = cabGrad;
+      ctx.beginPath();
+      ctx.roundRect(cabX, -4.3, 6.2, 8.6, 0.9);
+      ctx.fill();
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 0.5;
+      ctx.stroke();
+
+      // Szyba kabiny z subtelnym niebieskawym refleksem lub ciepłym światłem wnętrza
+      const winGrad = ctx.createLinearGradient(winX, -3.2, winX + 4, 3.2);
+      if (active) {
+        winGrad.addColorStop(0, '#fef3c7');
+        winGrad.addColorStop(1, '#d97706');
+      } else {
+        winGrad.addColorStop(0, '#475569');
+        winGrad.addColorStop(0.45, '#1e293b');
+        winGrad.addColorStop(1, '#0f172a');
+      }
+      ctx.fillStyle = winGrad;
+      ctx.beginPath();
+      ctx.roundRect(winX, -3.1, 4.1, 6.2, 0.6);
+      ctx.fill();
+
+      // Odbicie na szybie
+      if (!active) {
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.25)';
+        ctx.beginPath();
+        ctx.moveTo(winX + 0.4, -2.8);
+        ctx.lineTo(winX + 2.1, -2.8);
+        ctx.lineTo(winX + 0.8, 2.5);
+        ctx.lineTo(winX + 0.3, 2.5);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Widoczny operator w niebieskim kasku w aktywnej kabinie
+      if (active) {
+        const opCx = winX + 2.05;
+        // Ramiona kombinezonu
+        ctx.fillStyle = '#0369a1';
+        ctx.beginPath();
+        ctx.ellipse(opCx, 0, 1.35, 2.15, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Niebieski kask operatora
+        ctx.fillStyle = '#1d4ed8';
+        ctx.beginPath();
+        ctx.arc(opCx + sideSign * 0.2, 0, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2563eb';
+        ctx.beginPath();
+        ctx.arc(opCx + sideSign * 0.25, -0.15, 1.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#93c5fd';
+        ctx.beginPath();
+        ctx.arc(opCx + sideSign * 0.05, -0.45, 0.42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    // Tylna i przednia kabina
+    drawCab(-10.5, -9.4, inRear, -1);
+    drawCab(4.3, 5.3, inFront, 1);
+
+    // Zagłębiona kratka wentylacyjna silnika w środku z żeberkami i nitami
+    ctx.fillStyle = '#2a221f';
+    ctx.beginPath();
+    ctx.roundRect(-3.6, -3.5, 7.2, 7.0, 0.6);
+    ctx.fill();
+    ctx.fillStyle = '#473c37';
+    ctx.fillRect(-3.1, -3.0, 6.2, 6.0);
+    ctx.fillStyle = '#140f0c';
+    for (let gy = -2.2; gy <= 2.1; gy += 1.4) {
+      ctx.fillRect(-2.5, gy, 5.0, 0.65);
+    }
+    ctx.fillStyle = '#cbd5e1';
+    for (const [rx, ry] of [
+      [-3.1, -3.0],
+      [2.6, -3.0],
+      [-3.1, 2.5],
+      [2.6, 2.5],
+    ]) {
+      ctx.fillRect(rx, ry, 0.55, 0.55);
     }
 
-    // Kratka silnika w środku z nitami
-    ctx.fillStyle = '#4e423d';
-    ctx.fillRect(-3, -3, 6, 6);
-    ctx.fillStyle = '#18110e';
-    ctx.fillRect(-2, -2, 4, 1);
-    ctx.fillRect(-2, 1, 4, 1);
-    ctx.fillStyle = '#9b8d84';
-    ctx.fillRect(-3, -3, 1, 1);
-    ctx.fillRect(2, -3, 1, 1);
-    ctx.fillRect(-3, 2, 1, 1);
-    ctx.fillRect(2, 2, 1, 1);
-
-    // Przednia kabina
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(4, -4, 6, 8);
-    ctx.fillStyle = inFront ? '#fde68a' : '#26323e';
-    ctx.fillRect(5, -3, 4, 6);
-    if (inFront) {
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(6, -1, 2, 2);
-    }
+    // Rura wydechowa z kominkiem po prawej stronie silnika
+    ctx.fillStyle = '#140f0c';
+    ctx.beginPath();
+    ctx.arc(1.9, -3.7, 1.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#64748b';
+    ctx.beginPath();
+    ctx.arc(1.9, -3.7, 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(1.9, -3.7, 0.45, 0, Math.PI * 2);
+    ctx.fill();
 
     // Obwódka hover przy wsiadaniu / zmianie kabiny
     if (this.hoverHit.kind === 'loco_front' || this.hoverHit.kind === 'loco_rear') {
       ctx.strokeStyle = '#7dd3fc';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.1;
       if (this.hoverHit.kind === 'loco_front') {
-        ctx.strokeRect(2, -6, 11, 12);
+        ctx.strokeRect(2.2, -5.8, 10.5, 11.6);
       } else {
-        ctx.strokeRect(-13, -6, 11, 12);
+        ctx.strokeRect(-12.7, -5.8, 10.5, 11.6);
       }
     }
 
-    // Reflektory przód (ciepłe kremowe) i tył (rubinowe)
+    // Reflektory przód (ciepłe kremowe) i tył (rubinowe) z delikatną aureolą
     const headOn = l.headlightOn && engine.operator.inLoco;
     const frontWhite = headOn && engine.operator.cabSide === 'front';
     const rearWhite = headOn && engine.operator.cabSide === 'rear';
-    ctx.fillStyle = frontWhite ? '#fef9c3' : '#ef4444';
-    ctx.fillRect(11, -4, 2, 2);
-    ctx.fillRect(11, 2, 2, 2);
-
-    ctx.fillStyle = rearWhite ? '#fef9c3' : '#ef4444';
-    ctx.fillRect(-13, -4, 2, 2);
-    ctx.fillRect(-13, 2, 2, 2);
+    const drawLamp = (lx: number, ly: number, isWhite: boolean) => {
+      ctx.fillStyle = isWhite ? 'rgba(254, 249, 195, 0.35)' : 'rgba(239, 68, 68, 0.28)';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = isWhite ? '#fef9c3' : '#ef4444';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 0.95, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    drawLamp(11.8, -3.3, frontWhite);
+    drawLamp(11.8, 3.3, frontWhite);
+    drawLamp(-11.8, -3.3, rearWhite);
+    drawLamp(-11.8, 3.3, rearWhite);
 
     ctx.restore();
+
+    if (l.derailed) {
+      ctx.save();
+      ctx.font = 'bold 7px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#7f1d1d';
+      ctx.fillRect(Math.round(l.worldX - 24), Math.round(l.worldY - 25), 48, 10);
+      ctx.fillStyle = '#fecaca';
+      ctx.fillText('WYKOLEJONA', Math.round(l.worldX), Math.round(l.worldY - 17));
+      ctx.restore();
+    }
   }
 
   private drawMinerSprite(
@@ -2086,7 +2868,125 @@ export class MinePixelRenderer {
       lampCore: string;
     }
   ): void {
-    // Kierunek patrzenia (4-kierunkowy ¾ top-down zamiast rozmazanego obrotu)
+    if (this.style !== 'CLASSIC') {
+      // === REALISTYCZNA SYLWETKA TOP-DOWN (SUROWA KOPALNIA / DYSPOZYTOR — BEZ BAJKOWEJ DUŻEJ GŁOWY!) ===
+      const stride = moving ? Math.sin(walkPhase) * 2.4 : 0;
+      const armWork = working ? Math.sin(time * 14) * 2.2 : moving ? Math.sin(walkPhase) * 1.5 : 0;
+
+      ctx.save();
+      ctx.translate(x, y);
+
+      // Miękki kontaktowy cień rzucany na spąg
+      ctx.fillStyle = 'rgba(4, 7, 11, 0.58)';
+      ctx.beginPath();
+      ctx.ellipse(0.8, 1.4, 5.8, 4.4, angle, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.rotate(angle);
+
+      // Kierunkowy snop światła z lampy hełmowej (realistyczny stożek)
+      const beam = ctx.createLinearGradient(2, 0, 19, 0);
+      beam.addColorStop(0, palette.lampGlow);
+      beam.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.moveTo(2.5, -1.5);
+      ctx.lineTo(19, -7.5);
+      ctx.lineTo(19, 7.5);
+      ctx.lineTo(2.5, 1.5);
+      ctx.closePath();
+      ctx.fill();
+
+      // Buty / stopy wysuwające się podczas kroku
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.ellipse(stride, -2.1, 2.2, 1.25, 0, 0, Math.PI * 2);
+      ctx.ellipse(-stride, 2.1, 2.2, 1.25, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Ręce + rękawice ochronne
+      ctx.fillStyle = palette.suitDark;
+      ctx.beginPath();
+      ctx.ellipse(1.2 + armWork, -4.7, 2.4, 1.45, 0.2, 0, Math.PI * 2);
+      ctx.ellipse(1.2 - armWork, 4.7, 2.4, 1.45, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.arc(3.0 + armWork, -4.3, 1.15, 0, Math.PI * 2);
+      ctx.arc(3.0 - armWork, 4.3, 1.15, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Narzędzie w prawej dłoni przy pracy
+      if (working) {
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(3.2 - armWork, 4.3);
+        ctx.lineTo(7.4 - armWork * 0.5, 2.4);
+        ctx.stroke();
+      }
+
+      // Szerokie, anatomiczne barki i kamizelka robocza widziane z góry
+      const shGrad = ctx.createLinearGradient(-3, -5, 3, 5);
+      shGrad.addColorStop(0, palette.suitLight);
+      shGrad.addColorStop(0.5, palette.suitMain);
+      shGrad.addColorStop(1, palette.suitDark);
+      ctx.fillStyle = '#090d12';
+      ctx.beginPath();
+      ctx.ellipse(-0.3, 0, 4.0, 5.7, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = shGrad;
+      ctx.beginPath();
+      ctx.ellipse(-0.3, 0, 3.4, 5.0, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Pasy odblaskowe na ramionach i plecach
+      ctx.fillStyle = palette.stripe;
+      ctx.fillRect(-1.8, -4.4, 1.1, 8.8);
+
+      // Pochłaniacz (aparat ucieczkowy) i bateria lampy na pasie z tyłu
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(-4.1, -2.5, 1.5, 2.3);
+      ctx.fillStyle = '#d97706';
+      ctx.fillRect(-4.0, 0.5, 1.3, 1.8);
+
+      // Proporcjonalny, realistyczny hełm górniczy widziany z góry (z daszkiem z przodu)
+      ctx.fillStyle = '#090d12';
+      ctx.beginPath();
+      ctx.ellipse(0.6, 0, 3.4, 3.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Daszek z przodu
+      ctx.fillStyle = palette.helmetDark;
+      ctx.beginPath();
+      ctx.ellipse(2.6, 0, 1.8, 2.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Kopuła hełmu z 3D połyskiem
+      const hGrad = ctx.createRadialGradient(-0.3, -0.9, 0.3, 0.5, 0, 3.3);
+      hGrad.addColorStop(0, palette.helmetHighlight);
+      hGrad.addColorStop(0.5, palette.helmetMain);
+      hGrad.addColorStop(1, palette.helmetDark);
+      ctx.fillStyle = hGrad;
+      ctx.beginPath();
+      ctx.ellipse(0.5, 0, 2.9, 2.65, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Żeberko wzmacniające wzdłuż środka hełmu
+      ctx.fillStyle = palette.helmetHighlight;
+      ctx.globalAlpha = 0.65;
+      ctx.fillRect(-1.5, -0.45, 3.6, 0.9);
+      ctx.globalAlpha = 1;
+      // Lampa czołowa na przodzie hełmu
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(2.7, -1.0, 1.3, 2.0);
+      ctx.fillStyle = palette.lampCore;
+      ctx.beginPath();
+      ctx.arc(3.5, 0, 0.75, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+      return;
+    }
+
+    // Realistyczna sylwetka ¾ top-down (tryb CLASSIC)
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
     const facing: 'down' | 'up' | 'left' | 'right' =
@@ -2099,173 +2999,341 @@ export class MinePixelRenderer {
         : 'up';
 
     const step = moving ? Math.sin(walkPhase) : 0;
-    const legL = moving ? Math.round(step * 2) : 0;
-    const legR = moving ? Math.round(-step * 2) : 0;
-    const bob = moving ? -Math.abs(Math.round(Math.sin(walkPhase) * 1.4)) : Math.round(Math.sin(time * 2.4) * 0.4);
-    const armSwing = working ? Math.round(Math.sin(time * 14) * 2) : moving ? Math.round(step * 1.8) : 0;
+    const legL = moving ? step * 2.2 : 0;
+    const legR = moving ? -step * 2.2 : 0;
+    const bob = moving ? -Math.abs(Math.sin(walkPhase) * 1.15) : Math.sin(time * 2.2) * 0.35;
+    const armSwing = working ? Math.sin(time * 13) * 2.4 : moving ? step * 2.0 : 0;
+    const isSide = facing === 'left' || facing === 'right';
+    const sideDir = facing === 'right' ? 1 : facing === 'left' ? -1 : 0;
 
     ctx.save();
-    ctx.translate(Math.round(x), Math.round(y));
+    ctx.translate(x, y);
 
-    // Miękki owalny cień pod butami
-    ctx.fillStyle = 'rgba(12, 8, 7, 0.55)';
+    // 1. Miękki eliptyczny cień kontaktowy pod butami
+    const shGrad = ctx.createRadialGradient(0, 6.6, 0.5, 0, 6.6, 7.2);
+    shGrad.addColorStop(0, 'rgba(8, 5, 4, 0.62)');
+    shGrad.addColorStop(0.65, 'rgba(8, 5, 4, 0.28)');
+    shGrad.addColorStop(1, 'rgba(8, 5, 4, 0)');
+    ctx.fillStyle = shGrad;
     ctx.beginPath();
-    ctx.ellipse(0, 6, 6, 2.6, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 6.6, 7.2, 3.2, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Lekka poświata z lampy czołowej w kierunku patrzenia
-    const glowDx = facing === 'right' ? 9 : facing === 'left' ? -9 : 0;
-    const glowDy = facing === 'down' ? 7 : facing === 'up' ? -10 : -2;
-    const grad = ctx.createRadialGradient(glowDx * 0.4, glowDy * 0.4 - 4, 1, glowDx, glowDy - 3, 14);
-    grad.addColorStop(0, palette.lampGlow);
-    grad.addColorStop(1, 'rgba(255, 240, 180, 0)');
-    ctx.fillStyle = grad;
+    // 2. Miękka kierunkowa poświata lampy czołowej
+    const glowDx = facing === 'right' ? 11 : facing === 'left' ? -11 : 0;
+    const glowDy = facing === 'down' ? 8 : facing === 'up' ? -11 : -2;
+    const lGrad = ctx.createRadialGradient(glowDx * 0.35, glowDy * 0.35 - 5, 1, glowDx, glowDy - 4, 15);
+    lGrad.addColorStop(0, palette.lampGlow);
+    lGrad.addColorStop(1, 'rgba(255, 240, 180, 0)');
+    ctx.fillStyle = lGrad;
     ctx.beginPath();
-    ctx.arc(glowDx, glowDy - 3, 14, 0, Math.PI * 2);
+    ctx.arc(glowDx, glowDy - 4, 15, 0, Math.PI * 2);
     ctx.fill();
 
-    // Podniesienie ciała (krok / oddech)
+    // Podniesienie sylwetki (krok / oddech)
     ctx.translate(0, bob);
 
-    // === BUTY I NOGI ===
-    // Kontur nóg
-    ctx.fillStyle = '#140e0c';
-    ctx.fillRect(-4, 1 + Math.min(0, legL), 4, 6 + Math.max(0, legL));
-    ctx.fillRect(0, 1 + Math.min(0, legR), 4, 6 + Math.max(0, legR));
-    // Spodnie robocze
-    ctx.fillStyle = palette.pants;
-    ctx.fillRect(-3, 1 + legL * 0.5, 2, 3);
-    ctx.fillRect(1, 1 + legR * 0.5, 2, 3);
-    // Gumowce / buty górnicze z noskiem
-    ctx.fillStyle = '#1f2937';
-    ctx.fillRect(-3, 4 + Math.max(-1, legL), 3, 2);
-    ctx.fillRect(0, 4 + Math.max(-1, legR), 3, 2);
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(-3, 4 + Math.max(-1, legL), 1, 1);
-    ctx.fillRect(1, 4 + Math.max(-1, legR), 1, 1);
+    // 3. === NOGI I CIĘŻKIE BUTY GÓRNICZE ===
+    const drawLeg = (lx: number, lyOff: number, bootDir: number) => {
+      // Spodnie robocze (lekko zwężane)
+      ctx.fillStyle = '#120d0b';
+      ctx.beginPath();
+      ctx.roundRect(lx - 1.9, 0.8 + lyOff * 0.35, 3.8, 5.2, 1.4);
+      ctx.fill();
 
-    // === TUŁÓW I KAMIZELKA / KOMBINEZON ===
-    // Ciemny kontur korpusu
-    ctx.fillStyle = '#140e0c';
-    ctx.fillRect(-6, -6, 12, 9);
+      ctx.fillStyle = palette.pants;
+      ctx.beginPath();
+      ctx.roundRect(lx - 1.4, 1.0 + lyOff * 0.35, 2.8, 3.6, 1.1);
+      ctx.fill();
+      // Cień wewnętrznej nogawki
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+      ctx.fillRect(lx + (lx < 0 ? 0.4 : -1.2), 1.4 + lyOff * 0.35, 0.8, 2.8);
 
-    // Ręce / ramiona (z rękawicami roboczymi)
-    ctx.fillStyle = palette.suitDark;
-    ctx.fillRect(-6, -5 + armSwing, 2, 5);
-    ctx.fillRect(4, -5 - armSwing, 2, 5);
-    // Rękawice
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(-6, -1 + armSwing, 2, 2);
-    ctx.fillRect(4, -1 - armSwing, 2, 2);
+      // But / gumowiec górniczy z zaokrąglonym noskiem
+      const by = 5.1 + lyOff * 0.55;
+      ctx.fillStyle = '#111827';
+      ctx.beginPath();
+      ctx.ellipse(lx + bootDir * 0.45, by, 2.1, 1.35, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Metaliczny nosek / refleks na bucie
+      ctx.fillStyle = '#475569';
+      ctx.beginPath();
+      ctx.ellipse(lx + bootDir * 0.7, by - 0.35, 0.95, 0.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    const legSpread = isSide ? 1.4 : 2.1;
+    drawLeg(-legSpread, legL, isSide ? sideDir : -0.2);
+    drawLeg(legSpread, legR, isSide ? sideDir : 0.2);
 
-    // Główny korpus
-    ctx.fillStyle = palette.suitMain;
-    ctx.fillRect(-4, -5, 8, 7);
-    // Rozjaśnienie na barkach
-    ctx.fillStyle = palette.suitLight;
-    ctx.fillRect(-4, -5, 8, 2);
-
-    // Pasy odblaskowe (H-shaped jak w prawdziwej kamizelce / kombinezonie górniczym)
-    ctx.fillStyle = palette.stripe;
-    ctx.fillRect(-4, -1, 8, 1); // pas poziomy
-    ctx.fillRect(-3, -4, 1, 4); // szelka lewa
-    ctx.fillRect(2, -4, 1, 4);  // szelka prawa
-
-    // Pas górniczy z pochłaniaczem (aparat ucieczkowy + bateria lampy na biodrze)
-    ctx.fillStyle = '#1e1b18';
-    ctx.fillRect(-4, 1, 8, 1);
-    ctx.fillStyle = '#94a3b8';
-    if (facing === 'up') {
-      // Widoczny pochłaniacz na plecach / pasie
-      ctx.fillRect(-3, 0, 3, 2);
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(1, 0, 2, 2);
-    } else if (facing === 'right') {
-      ctx.fillRect(-4, 0, 2, 2);
-    } else if (facing === 'left') {
-      ctx.fillRect(2, 0, 2, 2);
+    // 4. === RAMIONA, RĘKAWY I RĘKAWICE (WARSTWA TYLNA) ===
+    const shoulderW = isSide ? 3.8 : 5.4;
+    const drawArm = (side: -1 | 1, swing: number) => {
+      const ax = side * (shoulderW - 0.6);
+      const ay = -5.6;
+      const handX = ax + (isSide ? sideDir * 0.8 : side * 0.35);
+      const handY = -0.3 + swing * 0.65;
+      ctx.lineCap = 'round';
+      // Kontur rękawa
+      ctx.strokeStyle = '#120d0b';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.quadraticCurveTo(ax + side * 0.8, -3.0 + swing * 0.25, handX, handY);
+      ctx.stroke();
+      // Kolor rękawa kurtki
+      ctx.strokeStyle = side === -1 ? palette.suitDark : palette.suitMain;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.quadraticCurveTo(ax + side * 0.8, -3.0 + swing * 0.25, handX, handY);
+      ctx.stroke();
+      // Rękawica ochronna
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.arc(handX, handY + 0.35, 1.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#475569';
+      ctx.beginPath();
+      ctx.arc(handX - 0.3, handY + 0.1, 0.55, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    if (!isSide) {
+      drawArm(-1, armSwing);
+      drawArm(1, -armSwing);
+    } else if (sideDir > 0) {
+      drawArm(-1, armSwing);
     } else {
-      ctx.fillRect(-1, 1, 2, 1); // klamra pasa
+      drawArm(1, -armSwing);
     }
 
-    // Narzędzie w ręce podczas naprawy / pracy
-    if (working) {
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(5, -3 - armSwing, 3, 1);
+    // 5. === TUŁÓW (ZWĘŻANA KURTKA ROBOCZA Z GRADIENTEM) ===
+    const torsoW = isSide ? 6.6 : 9.4;
+    const torsoGrad = ctx.createLinearGradient(-torsoW * 0.5, -6.8, torsoW * 0.5, 2.2);
+    torsoGrad.addColorStop(0, palette.suitLight);
+    torsoGrad.addColorStop(0.45, palette.suitMain);
+    torsoGrad.addColorStop(1, palette.suitDark);
+
+    // Ciemny kontur korpusu i barków
+    ctx.fillStyle = '#120d0b';
+    ctx.beginPath();
+    ctx.moveTo(-torsoW * 0.5 - 0.7, -4.6);
+    ctx.quadraticCurveTo(0, -7.8, torsoW * 0.5 + 0.7, -4.6);
+    ctx.lineTo(torsoW * 0.42 + 0.6, 2.3);
+    ctx.quadraticCurveTo(0, 3.0, -torsoW * 0.42 - 0.6, 2.3);
+    ctx.closePath();
+    ctx.fill();
+
+    // Główny kształt kurtki
+    ctx.fillStyle = torsoGrad;
+    ctx.beginPath();
+    ctx.moveTo(-torsoW * 0.5, -4.5);
+    ctx.quadraticCurveTo(0, -6.9, torsoW * 0.5, -4.5);
+    ctx.lineTo(torsoW * 0.4, 1.8);
+    ctx.quadraticCurveTo(0, 2.3, -torsoW * 0.4, 1.8);
+    ctx.closePath();
+    ctx.fill();
+
+    // Pasy odblaskowe H-shaped (z miękkim blaskiem)
+    ctx.fillStyle = palette.stripe;
+    ctx.globalAlpha = 0.92;
+    ctx.fillRect(-torsoW * 0.42, -1.6, torsoW * 0.84, 1.0);
+    if (!isSide) {
+      ctx.fillRect(-2.6, -5.2, 0.95, 4.4);
+      ctx.fillRect(1.65, -5.2, 0.95, 4.4);
+    } else {
+      ctx.fillRect(sideDir * 0.6 - 0.5, -5.2, 1.0, 4.4);
+    }
+    ctx.globalAlpha = 1;
+
+    // Kołnierz kurtki
+    ctx.fillStyle = palette.suitDark;
+    ctx.beginPath();
+    ctx.ellipse(0, -5.9, isSide ? 2.1 : 2.8, 1.1, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pas górniczy, pochłaniacz (aparat ucieczkowy) i bateria lampy
+    ctx.fillStyle = '#181412';
+    ctx.fillRect(-torsoW * 0.43, 0.65, torsoW * 0.86, 1.3);
+    if (facing === 'up') {
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.roundRect(-3.4, -0.6, 3.0, 2.7, 0.6);
+      ctx.fill();
       ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(7, -4 - armSwing, 2, 3);
+      ctx.beginPath();
+      ctx.roundRect(0.6, -0.3, 2.2, 2.2, 0.5);
+      ctx.fill();
+    } else if (facing === 'right') {
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.roundRect(-4.1, -0.3, 2.4, 2.5, 0.5);
+      ctx.fill();
+    } else if (facing === 'left') {
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.roundRect(1.7, -0.3, 2.4, 2.5, 0.5);
+      ctx.fill();
+    } else {
+      // Klamra pasa z przodu
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(-1.1, 0.75, 2.2, 1.0);
     }
 
-    // === GŁOWA I TWARZ ===
-    ctx.fillStyle = '#140e0c';
-    ctx.fillRect(-5, -13, 10, 8);
+    // Przednie ramię w widoku bocznym (na wierzchu tułowia)
+    if (isSide) {
+      drawArm(sideDir > 0 ? 1 : -1, sideDir > 0 ? -armSwing : armSwing);
+    }
 
-    // Skóra twarzy (widoczna z przodu i lekko z boku)
+    // Narzędzie w dłoni podczas naprawy / pracy (klucz / łom stalowy)
+    if (working) {
+      ctx.save();
+      const tx = facing === 'left' ? -4.5 : 4.5;
+      ctx.translate(tx, -1.6 - armSwing * 0.6);
+      ctx.rotate(Math.sin(time * 13) * 0.45 + (facing === 'left' ? -0.4 : 0.4));
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(facing === 'left' ? -4.5 : 4.5, -2.5);
+      ctx.stroke();
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.arc(facing === 'left' ? -4.8 : 4.8, -2.7, 1.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 6. === GŁOWA, TWARZ I SZYJA ===
+    const headCy = -9.6;
+    // Cień szyi
+    ctx.fillStyle = '#8b5e3c';
+    ctx.beginPath();
+    ctx.ellipse(0, -6.5, 2.0, 1.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Kontur głowy
+    ctx.fillStyle = '#120d0b';
+    ctx.beginPath();
+    ctx.ellipse(0, headCy, isSide ? 4.0 : 4.2, 4.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+
     if (facing !== 'up') {
-      ctx.fillStyle = '#f1c29b';
-      ctx.fillRect(-3, -9, 6, 4);
-      ctx.fillStyle = '#d99b72';
-      ctx.fillRect(-3, -6, 6, 1); // cień pod brodą
+      // Twarz z ciepłym gradientem skóry
+      const skinGrad = ctx.createRadialGradient(-0.6, headCy - 0.5, 0.5, 0, headCy + 0.5, 3.8);
+      skinGrad.addColorStop(0, '#f6d2b0');
+      skinGrad.addColorStop(0.68, '#e3ad82');
+      skinGrad.addColorStop(1, '#bd8259');
+      ctx.fillStyle = skinGrad;
+      ctx.beginPath();
+      ctx.ellipse(isSide ? sideDir * 0.45 : 0, headCy + 0.6, isSide ? 3.0 : 3.2, 3.1, 0, 0, Math.PI * 2);
+      ctx.fill();
 
-      // Oczy
-      ctx.fillStyle = '#140e0c';
+      // Cień pod daszkiem kasku
+      ctx.fillStyle = 'rgba(42, 24, 16, 0.34)';
+      ctx.beginPath();
+      ctx.ellipse(0, headCy - 0.65, 3.1, 1.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Ucho w widoku z boku
+      if (isSide) {
+        ctx.fillStyle = '#d49a70';
+        ctx.beginPath();
+        ctx.arc(-sideDir * 2.2, headCy + 0.6, 0.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Brwi i oczy
+      ctx.fillStyle = '#1f1612';
       if (facing === 'down') {
-        ctx.fillRect(-2, -8, 1, 1);
-        ctx.fillRect(1, -8, 1, 1);
-      } else if (facing === 'right') {
-        ctx.fillRect(1, -8, 1, 1);
-      } else if (facing === 'left') {
-        ctx.fillRect(-2, -8, 1, 1);
+        ctx.fillRect(-1.9, headCy + 0.1, 1.2, 0.5);
+        ctx.fillRect(0.7, headCy + 0.1, 1.2, 0.5);
+        ctx.beginPath();
+        ctx.arc(-1.3, headCy + 0.95, 0.55, 0, Math.PI * 2);
+        ctx.arc(1.3, headCy + 0.95, 0.55, 0, Math.PI * 2);
+        ctx.fill();
+        // Delikatny nos / broda
+        ctx.fillStyle = 'rgba(180, 118, 82, 0.55)';
+        ctx.beginPath();
+        ctx.ellipse(0, headCy + 1.8, 0.5, 0.35, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillRect(sideDir * 1.1 - 0.5, headCy + 0.1, 1.0, 0.45);
+        ctx.beginPath();
+        ctx.arc(sideDir * 1.5, headCy + 0.9, 0.52, 0, Math.PI * 2);
+        ctx.fill();
       }
     } else {
-      // Tył głowy / kark
-      ctx.fillStyle = '#5c4033';
-      ctx.fillRect(-3, -9, 6, 3);
+      // Tył głowy — włosy i kark
+      ctx.fillStyle = '#3d2a20';
+      ctx.beginPath();
+      ctx.ellipse(0, headCy + 0.8, 3.1, 2.5, 0, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    // === HEŁM GÓRNICZY 3D Z LAMPĄ CZOŁOWĄ ===
-    // Kontur daszka i kopuły
-    ctx.fillStyle = '#140e0c';
-    ctx.fillRect(-5, -14, 10, 6);
-    ctx.fillRect(-4, -15, 8, 2);
+    // 7. === ZAOKRĄGLONY HEŁM GÓRNICZY 3D Z ŻEBERKIEM I LAMPĄ CZOŁOWĄ ===
+    const helmY = headCy - 1.9;
+    // Kontur kopuły hełmu
+    ctx.fillStyle = '#120d0b';
+    ctx.beginPath();
+    ctx.ellipse(0, helmY, isSide ? 4.8 : 4.9, 3.7, 0, Math.PI, 0, false);
+    ctx.quadraticCurveTo(isSide ? 4.9 : 5.0, helmY + 2.0, 0, helmY + 2.1);
+    ctx.quadraticCurveTo(isSide ? -4.9 : -5.0, helmY + 2.0, isSide ? -4.8 : -4.9, helmY);
+    ctx.closePath();
+    ctx.fill();
 
-    // Ciemna dolna krawędź hełmu
-    ctx.fillStyle = palette.helmetDark;
-    ctx.fillRect(-4, -10, 8, 2);
-    // Główna kopuła hełmu
-    ctx.fillStyle = palette.helmetMain;
-    ctx.fillRect(-4, -13, 8, 4);
-    ctx.fillRect(-3, -14, 6, 2);
-    // Połysk na górze kopuły (pixel highlight)
+    // Gradient kopuły hełmu
+    const helmGrad = ctx.createRadialGradient(-1.4, helmY - 1.6, 0.6, 0, helmY + 0.2, 5.2);
+    helmGrad.addColorStop(0, palette.helmetHighlight);
+    helmGrad.addColorStop(0.45, palette.helmetMain);
+    helmGrad.addColorStop(1, palette.helmetDark);
+    ctx.fillStyle = helmGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, helmY, isSide ? 4.1 : 4.2, 3.05, 0, Math.PI, 0, false);
+    ctx.quadraticCurveTo(isSide ? 4.2 : 4.3, helmY + 1.4, 0, helmY + 1.45);
+    ctx.quadraticCurveTo(isSide ? -4.2 : -4.3, helmY + 1.4, isSide ? -4.1 : -4.2, helmY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Przetłoczenie / żeberko wzmacniające na środku hełmu
     ctx.fillStyle = palette.helmetHighlight;
-    ctx.fillRect(-2, -13, 3, 2);
+    ctx.globalAlpha = 0.65;
+    ctx.beginPath();
+    ctx.ellipse(0, helmY - 1.15, isSide ? 1.8 : 0.85, 1.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
 
-    // Daszek hełmu + lampa czołowa skierowana w stronę patrzenia
+    // Daszek hełmu + lampa czołowa
     if (facing === 'down') {
       ctx.fillStyle = palette.helmetDark;
-      ctx.fillRect(-4, -9, 8, 1);
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(-1, -12, 2, 2);
+      ctx.beginPath();
+      ctx.ellipse(0, helmY + 1.45, 4.3, 0.95, 0, 0, Math.PI);
+      ctx.fill();
+      // Uchwyt i soczewka lampy czołowej
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.roundRect(-1.5, helmY - 0.6, 3.0, 2.2, 0.5);
+      ctx.fill();
       ctx.fillStyle = palette.lampCore;
-      ctx.fillRect(-1, -11, 2, 2);
-    } else if (facing === 'right') {
+      ctx.beginPath();
+      ctx.arc(0, helmY + 0.5, 0.95, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (isSide) {
       ctx.fillStyle = palette.helmetDark;
-      ctx.fillRect(3, -10, 3, 1);
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(3, -12, 2, 2);
+      ctx.beginPath();
+      ctx.ellipse(sideDir * 3.9, helmY + 1.1, 2.1, 0.72, sideDir * 0.12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.roundRect(sideDir > 0 ? 2.8 : -4.9, helmY - 0.8, 2.1, 2.2, 0.45);
+      ctx.fill();
       ctx.fillStyle = palette.lampCore;
-      ctx.fillRect(4, -12, 2, 2);
-    } else if (facing === 'left') {
-      ctx.fillStyle = palette.helmetDark;
-      ctx.fillRect(-6, -10, 3, 1);
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(-5, -12, 2, 2);
-      ctx.fillStyle = palette.lampCore;
-      ctx.fillRect(-6, -12, 2, 2);
+      ctx.beginPath();
+      ctx.arc(sideDir * 4.2, helmY + 0.3, 0.9, 0, Math.PI * 2);
+      ctx.fill();
     } else {
-      // Tył hełmu — pasek odblaskowy
+      // Odblask na tyle hełmu
       ctx.fillStyle = palette.stripe;
-      ctx.fillRect(-3, -11, 6, 1);
+      ctx.fillRect(-3.0, helmY + 0.1, 6.0, 0.9);
     }
 
     ctx.restore();
@@ -2282,9 +3350,9 @@ export class MinePixelRenderer {
       suitLight: '#38bdf8',
       stripe: '#e0f2fe',
       pants: '#1e3a5f',
-      helmetDark: '#ca8a04',
-      helmetMain: '#facc15',
-      helmetHighlight: '#fef9c3',
+      helmetDark: '#1d4ed8',
+      helmetMain: '#2563eb',
+      helmetHighlight: '#93c5fd',
       lampGlow: 'rgba(224, 242, 254, 0.36)',
       lampCore: '#e0f2fe',
     });
@@ -2310,9 +3378,9 @@ export class MinePixelRenderer {
       suitLight: '#fb923c',
       stripe: '#fde047',
       pants: '#292524',
-      helmetDark: '#cbd5e1',
-      helmetMain: '#f8fafc',
-      helmetHighlight: '#ffffff',
+      helmetDark: '#5c2d16',
+      helmetMain: '#8b4513',
+      helmetHighlight: '#c68642',
       lampGlow: 'rgba(254, 240, 138, 0.38)',
       lampCore: '#fef08a',
     });
@@ -2328,27 +3396,708 @@ export class MinePixelRenderer {
   }
 
   private drawWywrotMachine(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
-    const wx = 712;
-    const wy = 810;
+    const m = engine.wywrotMachine;
+    const cx = 722;
+    const cy = 835;
+    const cutting = m.stage === 'CUTTING';
+    const hasTires = m.tiresRemaining > 0;
     const blink = Math.floor(engine.time * 4) % 2 === 0;
 
-    ctx.fillStyle = '#18110e';
-    ctx.fillRect(wx - 19, wy - 8, 20, 16);
-    ctx.fillStyle = '#92400e';
-    ctx.fillRect(wx - 18, wy - 7, 18, 14);
-    ctx.fillStyle = '#f59e0b';
-    ctx.fillRect(wx - 16, wy - 5, 14, 10);
-    ctx.fillStyle = '#fde68a';
-    ctx.fillRect(wx - 16, wy - 5, 14, 2);
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // Miękki cień maszyny nad kanałem
+    ctx.fillStyle = 'rgba(10, 6, 5, 0.55)';
+    ctx.fillRect(-23, -12, 46, 26);
+
+    // 4 wielkie opony górnicze (widoczne dopóki pomocnicy ich nie ściągną!)
+    if (hasTires) {
+      const wheelCoords = [
+        [-17, -14],
+        [9, -14],
+        [-17, 9],
+        [9, 9],
+      ];
+      for (const [wx, wy] of wheelCoords) {
+        ctx.fillStyle = '#0c0a09';
+        ctx.fillRect(wx, wy, 9, 5);
+        ctx.fillStyle = '#292524';
+        ctx.fillRect(wx + 1, wy + 1, 7, 3);
+        ctx.fillStyle = '#57534e';
+        ctx.fillRect(wx + 2, wy + 1, 1, 3);
+        ctx.fillRect(wx + 6, wy + 1, 1, 3);
+      }
+    } else {
+      // Maszyna stoi na klockach/podporach, a ściągnięte opony leżą przy krawędzi załadunkowej
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(-15, -12, 5, 3);
+      ctx.fillRect(10, -12, 5, 3);
+      ctx.fillRect(-15, 9, 5, 3);
+      ctx.fillRect(10, 9, 5, 3);
+    }
+
+    // Kadłub maszyny w zależności od typu
+    const mainColor =
+      m.machineKind === 'loader'
+        ? '#eab308'
+        : m.machineKind === 'haul_truck'
+        ? '#d97706'
+        : m.machineKind === 'drill_rig'
+        ? '#f59e0b'
+        : '#ca8a04';
+    const darkColor =
+      m.machineKind === 'loader'
+        ? '#a16207'
+        : m.machineKind === 'haul_truck'
+        ? '#92400e'
+        : '#78350f';
+
+    // Kontur kadłuba
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(-20, -10, 40, 20);
+    ctx.fillStyle = darkColor;
+    ctx.fillRect(-19, -9, 38, 18);
+    ctx.fillStyle = mainColor;
+    ctx.fillRect(-17, -7, 34, 14);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(-17, -7, 34, 2);
+
+    // Detale konkretnej maszyny
+    if (m.machineKind === 'loader') {
+      // Łyżka ładowarki ŁK-1 z przodu (po lewej)
+      ctx.fillStyle = '#140e0c';
+      ctx.fillRect(-27, -9, 8, 18);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(-26, -8, 6, 16);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(-26, -8, 2, 16);
+      // Przegub i kratka silnika
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(-2, -7, 3, 14);
+      ctx.fillRect(8, -5, 7, 10);
+    } else if (m.machineKind === 'haul_truck') {
+      // Masywna skrzynia wywrotki CB
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(-16, -6, 20, 12);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(-14, -4, 16, 8);
+      // Kabina z przodu
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(8, -6, 7, 12);
+    } else if (m.machineKind === 'drill_rig') {
+      // Podwójne wysięgniki wiertnicy
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(-28, -5, 11, 3);
+      ctx.fillRect(-28, 2, 11, 3);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(-30, -4, 4, 1);
+      ctx.fillRect(-30, 3, 4, 1);
+    } else {
+      // Wóz transportowy z ramą
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(-15, -5, 22, 10);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(9, -5, 6, 10);
+    }
+
+    // Linie cięcia palnikiem i żar na korpusie podczas rozbiórki
+    if (cutting) {
+      const cutX = -10 + Math.round((m.progress / 100) * 20);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(cutX, -8, 2, 16);
+      ctx.fillStyle = blink ? '#f97316' : '#fef08a';
+      ctx.fillRect(cutX, -6 + Math.round(Math.sin(engine.time * 16) * 4), 2, 4);
+    }
+
     // Kogut ostrzegawczy
     ctx.fillStyle = blink ? '#fef08a' : '#b45309';
-    ctx.fillRect(wx - 10, wy - 2, 4, 4);
+    ctx.fillRect(10, -2, 3, 3);
 
-    if (engine.wywrotMachine.progress > 0) {
-      ctx.fillStyle = '#1a1312';
-      ctx.fillRect(wx - 18, wy - 14, 20, 4);
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillRect(wx - 17, wy - 13, Math.round(18 * (engine.wywrotMachine.progress / 100)), 2);
+    // Pasek postępu nad maszyną
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(-18, -20, 36, 4);
+    ctx.fillStyle = m.stage === 'WAIT_FLATBED' ? '#ef4444' : '#38bdf8';
+    ctx.fillRect(-17, -19, Math.round(34 * (m.progress / 100)), 2);
+
+    ctx.restore();
+  }
+
+  private drawWydawkaCrew(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
+    const m = engine.wywrotMachine;
+    const active = m.active;
+    const cutting = active && m.stage === 'CUTTING';
+    const waiting = active && m.stage === 'WAIT_FLATBED';
+    const t = engine.time;
+
+    // 1. SPAWACZ (górna krawędź kanału — w ciemnym stroju spawalniczym z maską/przyłbicą)
+    const welderX = cutting ? 718 + Math.sin(t * 2.2) * 8 : 708;
+    const welderY = cutting ? 816 : 810;
+    this.drawMinerSprite(ctx, welderX, welderY, Math.PI / 2, t * 4, false, cutting, t, {
+      suitDark: '#1e293b',
+      suitMain: '#334155',
+      suitLight: '#475569',
+      stripe: '#f97316',
+      pants: '#0f172a',
+      helmetDark: '#090c11',
+      helmetMain: '#1e293b',
+      helmetHighlight: '#38bdf8',
+      lampGlow: cutting ? 'rgba(56, 189, 248, 0.72)' : 'rgba(148, 163, 184, 0.2)',
+      lampCore: cutting ? '#e0f2fe' : '#64748b',
+    });
+
+    // Błysk łuku spawalniczego przy palniku spawacza
+    if (cutting && Math.sin(t * 35) > -0.2) {
+      const arcX = Math.round(welderX + 5);
+      const arcY = Math.round(welderY + 7);
+      const arcGrad = ctx.createRadialGradient(arcX, arcY, 1, arcX, arcY, 13);
+      arcGrad.addColorStop(0, 'rgba(224, 242, 254, 0.95)');
+      arcGrad.addColorStop(0.4, 'rgba(56, 189, 248, 0.55)');
+      arcGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = arcGrad;
+      ctx.beginPath();
+      ctx.arc(arcX, arcY, 13, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2. POMOCNIK 1 (przy dolnej krawędzi kanału — ściąga opony i podaje narzędzia)
+    const h1X = active ? 715 + Math.cos(t * 1.8) * 9 : 716;
+    const h1Y = active ? 856 : 860;
+    this.drawMinerSprite(ctx, h1X, h1Y, -Math.PI / 2, t * 5, active && !waiting, cutting, t + 1.1, {
+      suitDark: '#166534',
+      suitMain: '#15803d',
+      suitLight: '#22c55e',
+      stripe: '#fde047',
+      pants: '#1c1917',
+      helmetDark: '#a16207',
+      helmetMain: '#eab308',
+      helmetHighlight: '#fef08a',
+      lampGlow: 'rgba(254, 240, 138, 0.3)',
+      lampCore: '#fef08a',
+    });
+
+    // 3. POMOCNIK 2 (przy krawędzi załadunkowej / suwnicy przy torze W — ładuje na platformy)
+    const h2X = waiting ? 762 : 756 + Math.sin(t * 1.4) * 3;
+    const h2Y = active ? 835 + Math.cos(t * 1.6) * 8 : 836;
+    this.drawMinerSprite(ctx, h2X, h2Y, 0, t * 4.5, active, waiting, t + 2.3, {
+      suitDark: '#9a3412',
+      suitMain: '#c2410c',
+      suitLight: '#f97316',
+      stripe: '#fef08a',
+      pants: '#1e293b',
+      helmetDark: '#a16207',
+      helmetMain: '#eab308',
+      helmetHighlight: '#fef08a',
+      lampGlow: 'rgba(254, 240, 138, 0.3)',
+      lampCore: '#fef08a',
+    });
+
+    // Widoczny stos gotowych opon / części czekających na pustą platformę przy krawędzi W
+    if (waiting) {
+      const pulse = Math.floor(t * 3) % 2 === 0;
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(752, 828, 7, 7);
+      ctx.fillStyle = m.tiresRemaining > 0 ? '#334155' : '#d97706';
+      ctx.fillRect(753, 829, 5, 5);
+      if (pulse) {
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(751, 827, 9, 9);
+      }
+    }
+  }
+
+  private drawKpFuelStation(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
+    const st = engine.kpStation;
+    const t = engine.time;
+
+    // Pracownik Komory Paliw w dobudówce przy dystrybutorze (stoi spokojnie, bez wymachiwania narzędziem)
+    const workerX = st.active ? 1016 : 1012;
+    const workerY = st.active ? 726 : 720;
+    this.drawMinerSprite(ctx, workerX, workerY, 0, 0, false, false, t + 0.5, {
+      suitDark: '#1e3a8a',
+      suitMain: '#1d4ed8',
+      suitLight: '#3b82f6',
+      stripe: '#facc15',
+      pants: '#1e293b',
+      helmetDark: '#b45309',
+      helmetMain: '#f59e0b',
+      helmetHighlight: '#fef08a',
+      lampGlow: 'rgba(254, 240, 138, 0.28)',
+      lampCore: '#fef08a',
+    });
+
+    // Podjeżdżający długi PALIWIAK (wjeżdża płynnie zza prawej krawędzi mapy → tankuje → wyjeżdża za mapę!)
+    if (st.active) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, WORLD_W, WORLD_H);
+      ctx.clip();
+      const mx = Math.round(st.truckX);
+      const my = Math.round(st.truckY);
+      const blink = Math.floor(t * 5) % 2 === 0;
+
+      // Wąż paliwowy podłączony wyłącznie podczas tankowania
+      if (st.phase === 'FUELING') {
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(1010, 725);
+        ctx.quadraticCurveTo(1028, 738, mx - 12, my - 4);
+        ctx.stroke();
+      }
+
+      ctx.save();
+      ctx.translate(mx, my);
+      // Obrót zgodnie z kierunkiem jazdy po łuku (przód pojazdu = +Y lokalne, stąd angle - PI/2)
+      ctx.rotate(st.truckAngle - Math.PI / 2);
+
+      // Długi paliwiak górniczy (kabina z przodu + długa cysterna paliwowa z tyłu + 6 kół)
+      ctx.fillStyle = 'rgba(10, 6, 5, 0.52)';
+      ctx.fillRect(-14, -30, 30, 64);
+      // 6 wielkich kół paliwiaka
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-15, -24, 4, 9);
+      ctx.fillRect(11, -24, 4, 9);
+      ctx.fillRect(-15, -6, 4, 9);
+      ctx.fillRect(11, -6, 4, 9);
+      ctx.fillRect(-15, 14, 4, 9);
+      ctx.fillRect(11, 14, 4, 9);
+
+      // Rama podwozia
+      ctx.fillStyle = '#140e0c';
+      ctx.fillRect(-12, -29, 24, 58);
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(-11, -28, 22, 56);
+
+      // Tylna długa beczka/zbiornik paliwiaka (żółto-pomarańczowa z obręczami)
+      ctx.fillStyle = '#b45309';
+      ctx.fillRect(-10, -26, 20, 34);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(-8, -24, 16, 30);
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(-7, -24, 4, 30);
+      // Obręcze zbiornika i właz
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(-10, -16, 20, 2);
+      ctx.fillRect(-10, -3, 20, 2);
+      ctx.fillRect(-3, -12, 6, 6);
+
+      // Przednia kabina paliwiaka
+      ctx.fillStyle = '#ca8a04';
+      ctx.fillRect(-10, 10, 20, 16);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(-9, 11, 18, 14);
+      ctx.fillStyle = '#1e293b'; // przednia szyba
+      ctx.fillRect(-7, 19, 14, 5);
+      // Reflektory przednie + kogut na dachu
+      ctx.fillStyle = '#fef9c3';
+      ctx.fillRect(-8, 26, 3, 2);
+      ctx.fillRect(5, 26, 3, 2);
+      ctx.fillStyle = blink ? '#fef08a' : '#d97706';
+      ctx.fillRect(-2, 13, 4, 3);
+
+      ctx.restore();
+
+      // Pasek tankowania nad paliwiakiem podczas tankowania
+      if (st.phase === 'FUELING') {
+        ctx.fillStyle = '#140e0c';
+        ctx.fillRect(mx - 16, my - 36, 32, 4);
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(mx - 15, my - 35, Math.round(30 * (st.progress / 100)), 2);
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawFRampLand(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
+    const land = engine.fRampLand;
+    if (!land.active) return;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, WORLD_W, WORLD_H);
+    ctx.clip();
+
+    const u = Math.max(0, Math.min(1, land.x));
+    const leaving = land.phase === 'LEAVING';
+    const blink = Math.floor(engine.time * 5) % 2 === 0;
+    let lx = 64;
+    let ly = 322;
+    let rot = 0;
+
+    if (u < 0.3) {
+      const p = u / 0.3;
+      lx = 64 + (248 - 64) * p;
+      ly = 322;
+      rot = leaving ? Math.PI : 0;
+    } else if (u < 0.78) {
+      const p = (u - 0.3) / 0.48;
+      lx = 248;
+      ly = 322 + (620 - 322) * p;
+      rot = leaving ? -Math.PI / 2 : Math.PI / 2;
+    } else {
+      const p = (u - 0.78) / 0.22;
+      lx = 248 + (376 - 248) * p;
+      ly = 620;
+      rot = leaving ? Math.PI : 0;
+    }
+
+    ctx.translate(Math.round(lx), Math.round(ly));
+    ctx.rotate(rot);
+
+    // Miękki cień pod Landem górniczym
+    ctx.fillStyle = 'rgba(10, 6, 5, 0.5)';
+    ctx.fillRect(-18, -9, 38, 20);
+    // 4 koła terenowe
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-13, -10, 7, 3);
+    ctx.fillRect(6, -10, 7, 3);
+    ctx.fillRect(-13, 7, 7, 3);
+    ctx.fillRect(6, 7, 7, 3);
+    // Nadwozie terenówki (Land Rover górniczy — oliwkowo-szary z żółtym pasem odblaskowym i paką)
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(-17, -8, 34, 16);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(-16, -7, 32, 14);
+    // Paka z tyłu (na kontener / części)
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(-15, -6, 15, 12);
+    if (leaving) {
+      // Załadowana paczka / mały kontener na pace przy wyjeździe
+      ctx.fillStyle = '#2563eb';
+      ctx.fillRect(-14, -5, 12, 10);
+      ctx.fillStyle = '#93c5fd';
+      ctx.fillRect(-12, -4, 3, 8);
+    }
+    // Kabina + maska z przodu
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(1, -6, 14, 12);
+    ctx.fillStyle = '#1e293b'; // przednia szyba
+    ctx.fillRect(6, -5, 4, 10);
+    // Reflektory + kogut
+    ctx.fillStyle = '#fef9c3';
+    ctx.fillRect(15, -6, 2, 3);
+    ctx.fillRect(15, 3, 2, 3);
+    ctx.fillStyle = blink ? '#facc15' : '#b45309';
+    ctx.fillRect(2, -1, 3, 2);
+
+    ctx.restore();
+
+    if (land.phase === 'LOADING') {
+      ctx.fillStyle = '#140e0c';
+      ctx.fillRect(lx - 15, ly - 17, 30, 4);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(lx - 14, ly - 16, Math.round(28 * (land.progress / 100)), 2);
+    }
+  }
+
+  private drawKCraneAndVehicle(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
+    const kc = engine.kCrane;
+    const tx = Math.round(kc.trolleyY); // X pozycja wózka jadącego poziomo W PRAWO (188 -> 284)
+
+    // 1. Maszyna jedzie WYŁĄCZNIE po drodze: CROSSING_ROAD (y=322) → skręt w górę na dojazd (x=246, y=210)!
+    if (kc.active) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, WORLD_W, WORLD_H);
+      ctx.clip();
+
+      const t = Math.max(0, Math.min(1, kc.vehicleX));
+      const leaving = kc.phase === 'LEAVING';
+      let vx = 248;
+      let vy = kc.vehicleType === 'loader' ? 228 : 222;
+      let rot = kc.vehicleType === 'loader' ? -Math.PI / 2 : Math.PI / 2;
+
+      if (t < 0.48) {
+        // Odcinek 1: jedzie wyłącznie OD STRONY ODDZIAŁU (z lewej x=64 → x=248, y=322), nigdy z przejazdu!
+        const u = t / 0.48;
+        vx = 64 + (248 - 64) * u;
+        vy = 322;
+        rot = leaving ? Math.PI : 0;
+      } else {
+        // Odcinek 2: jedzie prosto w górę po piaskowej drodze x=248 do punktu pod suwnicą K
+        const u = (t - 0.48) / 0.52;
+        const stopY = kc.vehicleType === 'loader' ? 228 : 222;
+        vx = 248;
+        vy = 322 + (stopY - 322) * u;
+        if (kc.vehicleType === 'truck') {
+          // Wóz wjeżdża paką na wstecznym (kabina skierowana w dół drogi)
+          rot = Math.PI / 2;
+        } else {
+          // ŁK wjeżdża łyżką przodem pod suwnicę, wyjeżdża przodem w dół
+          rot = leaving ? Math.PI / 2 : -Math.PI / 2;
+        }
+      }
+
+      ctx.translate(Math.round(vx), Math.round(vy));
+      ctx.rotate(rot);
+
+      // Cień i 4 wielkie koła
+      ctx.fillStyle = 'rgba(10, 6, 5, 0.5)';
+      ctx.fillRect(-20, -10, 42, 22);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-14, -11, 8, 4);
+      ctx.fillRect(6, -11, 8, 4);
+      ctx.fillRect(-14, 7, 8, 4);
+      ctx.fillRect(6, 7, 8, 4);
+
+      if (kc.vehicleType === 'loader') {
+        // Ładowarka łyżkowa ŁK (kopalniana przegubowa LHD z dużą łyżką z przodu!)
+        const blink = Math.floor(engine.time * 5) % 2 === 0;
+        // Tylna sekcja silnika
+        ctx.fillStyle = '#140e0c';
+        ctx.fillRect(-22, -8, 17, 16);
+        ctx.fillStyle = '#b45309';
+        ctx.fillRect(-21, -7, 15, 14);
+        ctx.fillStyle = '#eab308';
+        ctx.fillRect(-20, -6, 13, 12);
+        ctx.fillStyle = '#1e293b'; // kratka chłodnicy
+        ctx.fillRect(-19, -4, 5, 8);
+        // Przegub centralny
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(-6, -4, 4, 8);
+        // Przednia sekcja z kabiną i ramionami łyżki
+        ctx.fillStyle = '#140e0c';
+        ctx.fillRect(-3, -8, 15, 16);
+        ctx.fillStyle = '#ca8a04';
+        ctx.fillRect(-2, -7, 13, 14);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(-1, -5, 7, 10);
+        // Ramiona wysięgnika
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(8, -7, 6, 3);
+        ctx.fillRect(8, 4, 6, 3);
+        // Duża stalowa łyżka z przodu (z zębami!)
+        ctx.fillStyle = '#140e0c';
+        ctx.fillRect(12, -10, 11, 20);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(13, -9, 9, 18);
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(20, -9, 2, 18);
+        // Reflektory + kogut ostrzegawczy ŁK
+        ctx.fillStyle = '#fef9c3';
+        ctx.fillRect(10, -7, 2, 2);
+        ctx.fillRect(10, 5, 2, 2);
+        ctx.fillStyle = blink ? '#fef08a' : '#d97706';
+        ctx.fillRect(-12, -1, 3, 2);
+        if (leaving || kc.progress > 55) {
+          ctx.fillStyle = CARGO_CATALOG[kc.cargoWanted].color;
+          ctx.fillRect(14, -7, 6, 14);
+        }
+      } else {
+        // Ulepszony wóz oddziałowy (stalowa paka z burtami, kabina żółto-bursztynowa, szyba, światła i kogut)
+        const blink = Math.floor(engine.time * 5) % 2 === 0;
+        ctx.fillStyle = '#140e0c';
+        ctx.fillRect(-21, -9, 39, 18);
+        // Paka z burtami stalowymi (od tyłu = -X, na wstecznym w stronę suwnicy K!)
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(-20, -8, 23, 16);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(-20, -8, 23, 2);
+        ctx.fillRect(-20, 6, 23, 2);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(-18, -5, 19, 10);
+        if (leaving || kc.progress > 55) {
+          ctx.fillStyle = CARGO_CATALOG[kc.cargoWanted].color;
+          ctx.fillRect(-16, -4, 15, 8);
+          ctx.fillStyle = CARGO_CATALOG[kc.cargoWanted].accent;
+          ctx.fillRect(-15, -4, 13, 2);
+        }
+        // Kabina z przodu (+X, w dół drogi przy postoju pod suwnicą)
+        ctx.fillStyle = '#b45309';
+        ctx.fillRect(4, -8, 13, 16);
+        ctx.fillStyle = '#eab308';
+        ctx.fillRect(5, -7, 11, 14);
+        ctx.fillStyle = '#1e293b'; // przednia szyba
+        ctx.fillRect(10, -5, 4, 10);
+        ctx.fillStyle = '#fef9c3'; // reflektory
+        ctx.fillRect(16, -6, 2, 3);
+        ctx.fillRect(16, 3, 2, 3);
+        ctx.fillStyle = blink ? '#fef08a' : '#d97706'; // kogut
+        ctx.fillRect(6, -1, 3, 2);
+      }
+
+      ctx.restore();
+
+      if (kc.phase === 'LOADING' || kc.phase === 'WAITING') {
+        ctx.fillStyle = '#140e0c';
+        ctx.fillRect(Math.round(vx) - 18, Math.round(vy) - 20, 36, 4);
+        ctx.fillStyle = kc.phase === 'LOADING' ? '#38bdf8' : '#f59e0b';
+        ctx.fillRect(Math.round(vx) - 17, Math.round(vy) - 19, Math.round(34 * (kc.progress / 100)), 2);
+      }
+    }
+
+    // 2. Ruchomy most i wózek suwnicy K (przejeżdża poziomo W PRAWO: z toru K x=188 do stanowiska x=284!)
+    ctx.save();
+    ctx.fillStyle = 'rgba(253, 224, 71, 0.88)';
+    ctx.fillRect(tx - 2, 189, 4, 41);
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(tx - 5, 205, 10, 10);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(tx - 4, 206, 8, 8);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(tx - 2, 208, 4, 4);
+
+    if (kc.phase === 'LOADING' && tx > 202) {
+      const col = CARGO_CATALOG[kc.cargoWanted].color;
+      ctx.fillStyle = '#140e0c';
+      ctx.fillRect(tx - 5, 217, 10, 7);
+      ctx.fillStyle = col;
+      ctx.fillRect(tx - 4, 218, 8, 5);
+    }
+    ctx.restore();
+  }
+
+  private drawShaftSignalman(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
+    const t = engine.time;
+    const busy = engine.shaftPhase !== 'IDLE' || engine.isPeopleTransportActive();
+
+    // Sygnalista siedzący/stojący spokojnie w budce („kapciorze”) przy pulpicie szybu S (x=870, y=392), bez wymachiwania
+    this.drawMinerSprite(ctx, 870, 392, Math.PI, 0, false, false, t + 0.7, {
+      suitDark: '#065f46',
+      suitMain: '#047857',
+      suitLight: '#10b981',
+      stripe: '#fef08a',
+      pants: '#1e293b',
+      helmetDark: '#cbd5e1',
+      helmetMain: '#f8fafc',
+      helmetHighlight: '#ffffff',
+      lampGlow: 'rgba(254, 240, 138, 0.22)',
+      lampCore: '#fef08a',
+    });
+
+    // Migające przyciski na pulpicie sygnalizacyjnym podczas pracy szybu (wciskane przez sygnalistę!)
+    const activeLamp = Math.floor(t * (busy ? 5 : 1.2)) % 3;
+    ctx.fillStyle = activeLamp === 0 ? '#4ade80' : '#14532d';
+    ctx.fillRect(859, 381, 2, 2);
+    ctx.fillStyle = activeLamp === 1 ? '#fde047' : '#713f12';
+    ctx.fillRect(859, 387, 2, 2);
+    ctx.fillStyle = activeLamp === 2 ? '#f87171' : '#7f1d1d';
+    ctx.fillRect(859, 393, 2, 2);
+  }
+
+  private drawDustAndAirPoints(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
+    // 0. Leciutkie siwawe zapylenie całego torowiska (szczególnie przy szybie S) — znika po przedmuchaniu powietrzem
+    const shaftDustAvg =
+      ((engine.switches.sw_s_1?.dust ?? 0) +
+        (engine.switches.sw_s_2?.dust ?? 0) +
+        (engine.switches.sw_s_3?.dust ?? 0) +
+        (engine.switches.sw_s_4?.dust ?? 0)) /
+      4;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const e of BAKED_EDGES) {
+      const fromSwId = getNode(e.from).switchId;
+      const toSwId = getNode(e.to).switchId;
+      const d1 = fromSwId ? engine.switches[fromSwId]?.dust ?? 0 : -1;
+      const d2 = toSwId ? engine.switches[toSwId]?.dust ?? 0 : -1;
+      let edgeDust = 0;
+      if (d1 >= 0 && d2 >= 0) edgeDust = (d1 + d2) * 0.5;
+      else if (d1 >= 0) edgeDust = d1;
+      else if (d2 >= 0) edgeDust = d2;
+      else if (e.zone === 'S') edgeDust = shaftDustAvg;
+      if (e.zone === 'S') {
+        edgeDust = Math.max(edgeDust, shaftDustAvg * 0.9);
+      }
+      if (edgeDust < 8) continue;
+
+      const frac = Math.min(1, edgeDust / 100);
+      ctx.beginPath();
+      e.samples.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.strokeStyle = `rgba(186, 184, 180, ${(frac * 0.24).toFixed(3)})`;
+      ctx.lineWidth = 14;
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(218, 215, 210, ${(frac * 0.16).toFixed(3)})`;
+      ctx.lineWidth = 7.5;
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 1. Umiarkowany, lekko widoczny pył na zapylonych rozjazdach + pasek i % poziomu zapylenia
+    for (const def of SWITCH_DEFS) {
+      const sw = engine.switches[def.id];
+      if (!sw || sw.dust < 18) continue;
+      const n = getNode(def.nodeId);
+      const dustPct = Math.min(100, Math.round(sw.dust));
+      const frac = dustPct / 100;
+      const radius = 10 + frac * 9;
+
+      // Subtelna chmura pyłu na podkładach
+      const grad = ctx.createRadialGradient(n.x, n.y, 2, n.x, n.y, radius);
+      grad.addColorStop(0, `rgba(214, 198, 178, ${0.22 + frac * 0.28})`);
+      grad.addColorStop(0.6, `rgba(168, 150, 130, ${0.12 + frac * 0.2})`);
+      grad.addColorStop(1, 'rgba(168, 150, 130, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Drobinki pyłu zalegające na szynach zwrotnicy
+      const specks = Math.floor(3 + frac * 6);
+      for (let i = 0; i < specks; i++) {
+        const ang = i * 2.399 + (n.x % 7);
+        const r = 3 + ((i * 5) % Math.max(4, Math.round(radius * 0.68)));
+        const sx = n.x + Math.cos(ang) * r;
+        const sy = n.y + Math.sin(ang) * r;
+        ctx.fillStyle = i % 2 === 0 ? '#cfc0ab' : '#9c8a75';
+        ctx.beginPath();
+        ctx.arc(sx, sy, 0.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Kompaktowy pasek poziomu zapylenia pod rozjazdem
+      const dustColor = dustPct >= 65 ? '#ef4444' : dustPct >= 35 ? '#f59e0b' : '#a3b18a';
+      ctx.fillStyle = 'rgba(18, 13, 12, 0.85)';
+      ctx.fillRect(Math.round(n.x - 9), Math.round(n.y + 6), 18, 4);
+      ctx.fillStyle = dustColor;
+      ctx.fillRect(Math.round(n.x - 8), Math.round(n.y + 7), Math.max(1, Math.round(16 * frac)), 2);
+
+      // Od 35% pokazujemy czytelną pigułkę z dokładnym % zapylenia
+      if (dustPct >= 35) {
+        const label = `PYŁ ${dustPct}%`;
+        ctx.save();
+        ctx.font = 'bold 6.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        const pw = 36;
+        const px = Math.round(n.x - pw / 2);
+        const py = Math.round(n.y + 11);
+        ctx.fillStyle = 'rgba(20, 14, 12, 0.9)';
+        ctx.fillRect(px, py, pw, 9);
+        ctx.strokeStyle = dustPct >= 65 ? '#ef4444' : '#f59e0b';
+        ctx.lineWidth = 0.7;
+        ctx.strokeRect(px, py, pw, 9);
+        ctx.fillStyle = dustPct >= 65 ? '#fecaca' : '#fef08a';
+        ctx.fillText(label, Math.round(n.x), py + 6.5);
+        ctx.restore();
+      }
+    }
+
+    // 2. Kompaktowe punkty / zawory sprężonego powietrza wzdłuż strefy zapylenia
+    for (const ap of AIR_POINTS) {
+      const isHover = this.hoverHit.kind === 'air_point' && this.hoverHit.id === ap.id;
+      const maxDust = Math.max(0, ...ap.switchIds.map((sid) => engine.switches[sid]?.dust ?? 0));
+      const needsBlow = maxDust >= 35;
+      const pulse = Math.floor(engine.time * 3) % 2 === 0;
+
+      ctx.save();
+      ctx.translate(ap.x, ap.y);
+      ctx.fillStyle = '#140e0c';
+      ctx.fillRect(-4, -4, 8, 8);
+      ctx.fillStyle = needsBlow ? '#0284c7' : '#334155';
+      ctx.fillRect(-3, -3, 6, 6);
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillRect(-2, -2, 4, 2);
+      // Zwinięty wąż powietrzny
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(-2, 1, 4, 1.5);
+
+      if (isHover || (needsBlow && pulse)) {
+        ctx.strokeStyle = isHover ? '#ffffff' : '#38bdf8';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(-5, -5, 10, 10);
+      }
+      ctx.restore();
     }
   }
 
@@ -2377,11 +4126,42 @@ export class MinePixelRenderer {
 
   private drawParticles(ctx: CanvasRenderingContext2D, engine: MineGameEngine): void {
     for (const p of engine.particles) {
-      const t = 1 - p.life / p.maxLife;
-      ctx.globalAlpha = Math.max(0, t * (p.kind === 'smoke' ? 0.45 : 0.95));
-      ctx.fillStyle = p.color;
-      const sz = Math.max(1, Math.round(p.size));
-      ctx.fillRect(Math.round(p.x - sz / 2), Math.round(p.y - sz / 2), sz, sz);
+      const t = Math.max(0, Math.min(1, 1 - p.life / p.maxLife));
+      if (p.kind === 'smoke') {
+        // Miękkie, rozszerzające się kłęby spalin diesla
+        const r = Math.max(1.5, p.size * (0.9 + (1 - t) * 1.6));
+        const g = ctx.createRadialGradient(p.x, p.y, 0.2, p.x, p.y, r);
+        g.addColorStop(0, `rgba(148, 163, 184, ${(t * 0.42).toFixed(3)})`);
+        g.addColorStop(0.55, `rgba(71, 85, 105, ${(t * 0.22).toFixed(3)})`);
+        g.addColorStop(1, 'rgba(30, 41, 59, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.kind === 'spark') {
+        // Świecąca smuga kierunku lotu + biało-złoty rdzeń
+        ctx.globalAlpha = Math.min(1, t * 1.1);
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = Math.max(0.8, p.size * 0.6);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - p.vx * 0.045, p.y - p.vy * 0.045);
+        ctx.stroke();
+
+        ctx.fillStyle = '#fefce8';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(0.7, p.size * 0.38), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Miękkie warstwowe chmurki pyłu / sypanego piasku i żwiru
+        const r = Math.max(1.2, p.size * (0.85 + (1 - t) * 1.25));
+        ctx.globalAlpha = t * 0.6;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     ctx.globalAlpha = 1;
   }
@@ -2390,10 +4170,15 @@ export class MinePixelRenderer {
     const lctx = this.lightCanvas.getContext('2d');
     if (!lctx) return;
 
-    // 1. Przytulny ciepły półmrok kopalni (klimat Stardew Valley — śliwkowo-brązowy zmierzch zamiast zimnej czerni)
+    // 1. Półmrok kopalni dopasowany do wybranego stylu (INDUSTRIAL: chłodny mrok, BLUEPRINT: niemal brak mgły, CLASSIC: ciepły zmierzch)
     lctx.globalCompositeOperation = 'source-over';
     lctx.clearRect(0, 0, WORLD_W, WORLD_H);
-    lctx.fillStyle = 'rgba(26, 18, 20, 0.48)';
+    lctx.fillStyle =
+      this.style === 'BLUEPRINT'
+        ? 'rgba(4, 10, 20, 0.16)'
+        : this.style === 'INDUSTRIAL'
+        ? 'rgba(6, 10, 16, 0.56)'
+        : 'rgba(26, 18, 20, 0.48)';
     lctx.fillRect(0, 0, WORLD_W, WORLD_H);
 
     // 2. Wycinamy ciepłe plamy lamp
@@ -2468,19 +4253,50 @@ export class MinePixelRenderer {
     // Nałożenie ciemności na główny canvas
     ctx.drawImage(this.lightCanvas, 0, 0);
 
-    // 5. Ciepła miodowa poświata żarówek (klimat latarni w kopalni Stardew Valley)
+    // 5. Poświata żarówek / opraw przemysłowych
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (const lamp of LAMP_DEFS) {
       if (lamp.upgradeable && !engine.progress.unlockedLamps.includes(lamp.id)) continue;
       const g = ctx.createRadialGradient(lamp.x, lamp.y, 2, lamp.x, lamp.y, lamp.radius * 0.78);
-      g.addColorStop(0, `${lamp.color}36`);
-      g.addColorStop(0.5, 'rgba(255, 206, 112, 0.08)');
-      g.addColorStop(1, 'rgba(0,0,0,0)');
+      if (this.style === 'INDUSTRIAL') {
+        g.addColorStop(0, 'rgba(220, 236, 255, 0.18)');
+        g.addColorStop(0.5, 'rgba(255, 210, 128, 0.06)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+      } else if (this.style === 'BLUEPRINT') {
+        g.addColorStop(0, 'rgba(56, 189, 248, 0.12)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+      } else {
+        g.addColorStop(0, `${lamp.color}36`);
+        g.addColorStop(0.5, 'rgba(255, 206, 112, 0.08)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+      }
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(lamp.x, lamp.y, lamp.radius * 0.78, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // 5b. Ciepły wolumetryczny stożek światła reflektora lokomotywy LDS
+    if (engine.loco.headlightOn && engine.operator.inLoco) {
+      const l = engine.loco;
+      const beamAngle = engine.operator.cabSide === 'front' ? l.angle : l.angle + Math.PI;
+      ctx.save();
+      ctx.translate(l.worldX, l.worldY);
+      ctx.rotate(beamAngle);
+      const beamGrad = ctx.createLinearGradient(10, 0, 134, 0);
+      beamGrad.addColorStop(0, 'rgba(254, 249, 195, 0.28)');
+      beamGrad.addColorStop(0.45, 'rgba(254, 240, 138, 0.12)');
+      beamGrad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+      ctx.fillStyle = beamGrad;
+      ctx.beginPath();
+      ctx.moveTo(11, -5.5);
+      ctx.lineTo(136, -42);
+      ctx.lineTo(136, 42);
+      ctx.lineTo(11, 5.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
     }
 
     // 6. Poświata i wyraźny punkt świetlny sygnalizatora drogowego (zamknięte = zielone dla aut, otwarte = czerwone dla aut)
@@ -2594,11 +4410,23 @@ export class MinePixelRenderer {
     for (const d of this.dust) {
       d.x = (d.x + d.vx * 0.016 + WORLD_W) % WORLD_W;
       d.y = (d.y + d.vy * 0.016 + WORLD_H) % WORLD_H;
-      const nearLoco = Math.hypot(d.x - engine.loco.worldX, d.y - engine.loco.worldY) < 120;
-      const shimmer = 0.55 + Math.sin(engine.time * 1.8 + d.x * 0.1) * 0.45;
-      ctx.fillStyle = nearLoco ? '#fef08a' : '#ffd580';
-      ctx.globalAlpha = (nearLoco ? d.alpha * 1.15 : d.alpha * 0.52) * shimmer;
-      ctx.fillRect(Math.round(d.x), Math.round(d.y), nearLoco ? 2 : 1, nearLoco ? 2 : 1);
+      const nearLoco = Math.hypot(d.x - engine.loco.worldX, d.y - engine.loco.worldY) < 125;
+      let litByLamp = nearLoco;
+      if (!litByLamp) {
+        for (const lamp of LAMP_DEFS) {
+          if (lamp.upgradeable && !engine.progress.unlockedLamps.includes(lamp.id)) continue;
+          if (Math.hypot(d.x - lamp.x, d.y - lamp.y) < lamp.radius * 0.78) {
+            litByLamp = true;
+            break;
+          }
+        }
+      }
+      const shimmer = 0.52 + Math.sin(engine.time * 1.9 + d.x * 0.11 + d.y * 0.07) * 0.48;
+      ctx.fillStyle = nearLoco ? '#fef9c3' : litByLamp ? '#fde68a' : '#d6c1a5';
+      ctx.globalAlpha = (nearLoco ? d.alpha * 1.2 : litByLamp ? d.alpha * 0.85 : d.alpha * 0.28) * shimmer;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, nearLoco ? 1.25 : litByLamp ? 0.95 : 0.7, 0, Math.PI * 2);
+      ctx.fill();
     }
     ctx.globalAlpha = 1;
   }
@@ -2627,14 +4455,14 @@ export class MinePixelRenderer {
       ctx.fillText(z.shortName, lx, ly + 0.5);
     }
 
-    // Tabliczka R (Rząpie) za rozjazdem 7 i bramą
+    // Tabliczka R (powiększone Rząpie) za rozjazdem 7 i bramą
     ctx.fillStyle = '#1f1512';
-    ctx.fillRect(730, 146, 22, 16);
+    ctx.fillRect(732, 216, 22, 16);
     ctx.strokeStyle = '#38bdf8';
     ctx.lineWidth = 1;
-    ctx.strokeRect(730, 146, 22, 16);
+    ctx.strokeRect(732, 216, 22, 16);
     ctx.fillStyle = '#e0f2fe';
-    ctx.fillText('R', 741, 154.5);
+    ctx.fillText('R', 743, 224.5);
 
     // Oznaczenia WR (wywrot podłużny), K (kołyska: żwir/piach/materiały) i budka suwnicy (HAK)
     ctx.font = 'bold 9px monospace';
@@ -2816,11 +4644,15 @@ export class MinePixelRenderer {
       const n = getNode(def.nodeId);
       x = n.x;
       y = n.y + 18;
+      const dustSuffix =
+        sw.dust > 0
+          ? ` · Pył ${Math.round(sw.dust)}%${sw.dust >= 35 ? ' — przedmuchaj!' : ''}`
+          : '';
       label = sw.locked
-        ? `${def.label}: zajęty kołami`
+        ? `${def.label}: zajęty kołami${dustSuffix}`
         : sw.resistance > 1
-        ? `${def.label}: ciężki (${sw.pullsDone}/${sw.resistance}) — klikaj`
-        : `${def.label}: przełóż`;
+        ? `${def.label}: ciężki (${sw.pullsDone}/${sw.resistance}) — klikaj${dustSuffix}`
+        : `${def.label}: przełóż${dustSuffix}`;
     } else if (this.hoverHit.kind === 'car') {
       const car = engine.cars.find((c) => c.id === this.hoverHit.id);
       if (!car) return;
@@ -2872,6 +4704,14 @@ export class MinePixelRenderer {
         label = `LDS (${sideLabel}) — kliknij, aby przesiadł się (szybciej w tę stronę)`;
       } else {
         label = `LDS (${sideLabel}) — kliknij, aby operator wysiadł`;
+      }
+    } else if (this.hoverHit.kind === 'air_point') {
+      const ap = AIR_POINTS.find((a) => a.id === this.hoverHit.id);
+      if (ap) {
+        const maxDust = Math.max(0, ...ap.switchIds.map((sid) => engine.switches[sid]?.dust ?? 0));
+        x = ap.x;
+        y = ap.y - 16;
+        label = `${ap.label} (maks. pył: ${Math.round(maxDust)}%) — kliknij, aby konwojent przedmuchał`;
       }
     } else if (this.hoverHit.kind === 'damaged_edge') {
       const e = getEdge(this.hoverHit.id);

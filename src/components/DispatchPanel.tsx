@@ -24,19 +24,30 @@ export function DispatchPanel({ hud }: DispatchPanelProps) {
           </span>
         </div>
 
-        {/* Maszyna na wywrocie W */}
+        {/* Maszyna na kanale Wydawki W */}
         {hud.wywrotMachine.active && (
           <div className="mb-3 p-2.5 bg-[#1b1409] border border-[#b45309]">
             <div className="flex items-center justify-between text-xs font-semibold text-[#fbbf24]">
-              <span>Wywrot W</span>
-              <span className="font-mono tabular-nums">
-                {Math.max(0, Math.round(hud.wywrotMachine.maxWaitSec - hud.wywrotMachine.waitingSec))}s
+              <span>Wydawka W · Kanał</span>
+              <span className="font-mono tabular-nums text-[11px]">
+                {hud.wywrotMachine.stage === 'WAIT_FLATBED' ? 'Czeka platforma' : `${Math.round(hud.wywrotMachine.progress)}%`}
               </span>
             </div>
             <p className="text-xs text-[#fde68a] mt-1">{hud.wywrotMachine.label}</p>
+            <p className="text-[11px] text-[#cbd5e1] mt-0.5">
+              Opony: {hud.wywrotMachine.tiresRemaining}/{hud.wywrotMachine.tiresTotal} · Części:{' '}
+              {hud.wywrotMachine.partsRemaining}/{hud.wywrotMachine.partsTotal}
+            </p>
+            {hud.wywrotMachine.stage === 'WAIT_FLATBED' && (
+              <p className="text-[11px] text-[#f87171] font-medium mt-1">
+                Podstaw pustą platformę na tor W!
+              </p>
+            )}
             <div className="h-1.5 bg-[#090c11] mt-2">
               <div
-                className="h-full bg-[#f59e0b] transition-all duration-150"
+                className={`h-full transition-all duration-150 ${
+                  hud.wywrotMachine.stage === 'WAIT_FLATBED' ? 'bg-[#ef4444]' : 'bg-[#38bdf8]'
+                }`}
                 style={{ width: `${Math.round(hud.wywrotMachine.progress)}%` }}
               />
             </div>

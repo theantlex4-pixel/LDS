@@ -16,6 +16,7 @@ export function createDefaultProgress(): PersistentProgress {
     pusherOutLevel: 0,
     shiftNumber: 1,
     bestScore: 0,
+    operatorSignature: '',
     history: [],
   };
 }

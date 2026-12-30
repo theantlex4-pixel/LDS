@@ -1,8 +1,10 @@
 import { mineAudio } from './audio';
 import { CARGO_CATALOG } from './data/cargoCatalog';
 import {
+  AIR_POINTS,
   BAKED_EDGES,
   CROSSING_BARRIERS,
+  DUSTY_SWITCH_IDS,
   KP_GATES,
   LAMP_DEFS,
   MAP_BUILD_MODE,
@@ -21,9 +23,11 @@ import {
   CargoType,
   GamePhase,
   HudSnapshot,
+  KCraneState,
   Konwojent,
   Locomotive,
   MachineAtWywrot,
+  MaterialLogEntry,
   Operator,
   Particle,
   PersistentProgress,
@@ -70,6 +74,7 @@ interface ShaftQueuedItem {
   cargo: CargoType;
   code: string;
   orderId?: string;
+  department?: string;
 }
 
 const SHAFT_STAGE_DIST = 34; // e_s_shaft_in dist right in front of the cage (y=360) where the zapychak grabs the car
@@ -96,6 +101,9 @@ function formatClock(sec: number): string {
   return `${mm}:${ss}`;
 }
 
+/** Tryb szybkiego testowania: od razu otwiera mapę bez ekranu startowego i książki OC */
+const QUICK_START_MAP = true;
+
 export class MineGameEngine {
   public phase: GamePhase = 'TITLE_MENU';
   public progress: PersistentProgress;
@@ -119,13 +127,95 @@ export class MineGameEngine {
   public wywrotMachine: MachineAtWywrot = {
     active: false,
     label: 'Brak maszyny',
+    machineKind: 'loader',
     cargoNeeded: 'ROZLADUNEK',
+    stage: 'IDLE',
     progress: 0,
+    tiresTotal: 1,
+    tiresRemaining: 0,
+    partsTotal: 1,
+    partsRemaining: 0,
     waitingSec: 0,
-    maxWaitSec: 120,
+    maxWaitSec: 180,
   };
   public refueling = false;
   public shakeAmount = 0;
+
+  /** Dobudówka Komory Paliw (KP) — podjeżdżający paliwiak po łuku z prawej krawędzi mapy (1 cysterna = 3 paliwiaki) */
+  public kpStation: {
+    active: boolean;
+    phase: 'IDLE' | 'APPROACHING' | 'FUELING' | 'LEAVING';
+    pathT: number; // 0..1 po łuku wjazdu / wyjazdu
+    truckX: number;
+    truckY: number;
+    truckAngle: number;
+    label: string;
+    progress: number;
+    activeSide: 1 | 2;
+    tankerUsesOnSide: number;
+    nextArrivalSec: number;
+  } = {
+    active: false,
+    phase: 'IDLE',
+    pathT: 0,
+    truckX: 1110,
+    truckY: 638,
+    truckAngle: Math.PI / 2,
+    label: 'Oczekiwanie na paliwiak',
+    progress: 0,
+    activeSide: 1,
+    tankerUsesOnSide: 0,
+    nextArrivalSec: 10,
+  };
+
+  /** Oddział Rząpie (R) — cykl 4 dedykowanych wozów (R → WR → opcjonalnie powrót do R) */
+  private nextRzapEventSec = 38;
+  private rzapActive = false;
+  private rzapReturnRequired = true;
+  private wrTipTimer = 0;
+
+  /** Książka Materiałów: ewidencja zjazdów z szybu + licznik „Wydał” */
+  public materialLog: MaterialLogEntry[] = [];
+  public disbursedCount = 0;
+
+  /** Tryb nielegalnego wekslowania na łańcuch (ciągnięcie na odległość przez rozjazd na równoległy tor!) */
+  public chainMode = false;
+  public chainCarId: string | null = null;
+  public chainFineRisk = 0; // 0..100
+  private chainFineCooldown = 0;
+  private derailCheckCooldown = 0;
+
+  /** Suwnica na Kołysce (K) wychodząca aż nad drogę — załadunek ŁK (łyżka) i wozów (paka) przez konwojenta */
+  public kCrane: KCraneState = {
+    active: false,
+    phase: 'IDLE',
+    vehicleType: 'loader',
+    department: 'G1',
+    label: 'Ładowarka ŁK-1 (G1)',
+    cargoWanted: 'OBUDOWY_BLACHY',
+    vehicleX: 288,
+    trolleyY: 188,
+    progress: 0,
+    nextArrivalSec: 22,
+    notified: false,
+  };
+
+  /** Landy podjeżdżające drogą do rampy Firma (F) po kontenery */
+  public fRampLand: {
+    active: boolean;
+    phase: 'IDLE' | 'APPROACHING' | 'LOADING' | 'LEAVING';
+    x: number;
+    y: number;
+    progress: number;
+    nextArrivalSec: number;
+  } = {
+    active: false,
+    phase: 'IDLE',
+    x: -40,
+    y: 620,
+    progress: 0,
+    nextArrivalSec: 16,
+  };
 
   /** Brama przed szybem S (przerywana linia między rozjazdami 1 i 2) */
   public gateOpen = false;
@@ -186,7 +276,7 @@ export class MineGameEngine {
     this.onHudUpdate = onHudUpdate;
     this.progress = loadProgress();
     this.setupWorldForShift();
-    if (MAP_BUILD_MODE) {
+    if (MAP_BUILD_MODE || QUICK_START_MAP) {
       this.phase = 'PLAYING';
     }
   }
@@ -245,18 +335,27 @@ export class MineGameEngine {
         pullsDone: 0,
         locked: false,
         lastYankTime: 0,
+        dust: DUSTY_SWITCH_IDS.includes(s.id) ? 12 : 0,
       };
     }
     return out;
   }
 
-  private spawnCar(edgeId: string, dist: number, cargo: CargoType, codePrefix = 'W'): RailCar {
+  private spawnCar(
+    edgeId: string,
+    dist: number,
+    cargo: CargoType,
+    codePrefix = 'W',
+    department?: string
+  ): RailCar {
     const e = getEdge(edgeId);
     const d = Math.max(8, Math.min(e.length - 8, dist));
     const s = sampleEdge(edgeId, d);
     const car: RailCar = {
       id: `car_${this.carSeq}`,
-      code: `${codePrefix}-${String(this.carSeq).padStart(2, '0')}`,
+      code: department
+        ? `${department}-${String(this.carSeq).padStart(2, '0')}`
+        : `${codePrefix}-${String(this.carSeq).padStart(2, '0')}`,
       cargo,
       edgeId,
       dist: d,
@@ -268,6 +367,7 @@ export class MineGameEngine {
       worldX: s.x,
       worldY: s.y,
       angle: s.angle,
+      department,
     };
     this.carSeq++;
     this.cars.push(car);
@@ -287,9 +387,9 @@ export class MineGameEngine {
     this.spillCooldown = 0;
     this.refueling = false;
     this.shakeAmount = 0;
-    this.gateOpen = true;
-    this.gateReady = true;
-    this.gateAnim = 1;
+    this.gateOpen = false;
+    this.gateReady = false;
+    this.gateAnim = 0;
     this.kpGateOpen = { kp_gate_1: false, kp_gate_2: false };
     this.kpGateAnim = { kp_gate_1: 0, kp_gate_2: 0 };
     this.crossingOpen = false;
@@ -310,8 +410,53 @@ export class MineGameEngine {
     this.shaftPushOutCarId = null;
     this.shaftWrongSideCooldown = 0;
     this.nextKpEventSec = 85;
-    this.nextWywrotEventSec = 105;
+    this.nextWywrotEventSec = 6;
     this.nextSzybSpawnCheck = 10;
+    this.nextRzapEventSec = 36;
+    this.rzapActive = false;
+    this.rzapReturnRequired = true;
+    this.wrTipTimer = 0;
+    this.materialLog = [];
+    this.disbursedCount = 0;
+    this.chainMode = false;
+    this.chainCarId = null;
+    this.chainFineRisk = 0;
+    this.chainFineCooldown = 0;
+    this.derailCheckCooldown = 0;
+    this.kCrane = {
+      active: false,
+      phase: 'IDLE',
+      vehicleType: 'loader',
+      department: 'G1',
+      label: 'Ładowarka ŁK-1 (G1)',
+      cargoWanted: 'OBUDOWY_BLACHY',
+      vehicleX: 288,
+      trolleyY: 188,
+      progress: 0,
+      nextArrivalSec: 18,
+      notified: false,
+    };
+    this.fRampLand = {
+      active: false,
+      phase: 'IDLE',
+      x: -40,
+      y: 620,
+      progress: 0,
+      nextArrivalSec: 14,
+    };
+    this.kpStation = {
+      active: false,
+      phase: 'IDLE',
+      pathT: 0,
+      truckX: 1110,
+      truckY: 638,
+      truckAngle: Math.PI / 2,
+      label: 'Oczekiwanie na paliwiak',
+      progress: 0,
+      activeSide: 1,
+      tankerUsesOnSide: 0,
+      nextArrivalSec: 8,
+    };
 
     this.trackConditions = this.buildTrackConditions();
     this.switches = this.buildSwitches();
@@ -374,25 +519,44 @@ export class MineGameEngine {
     };
 
     // Stan początkowy na torowisku (dla odprawy u szybowego!)
-    // 1. Pusta cysterna czeka na wyciągnięcie w KP Tor 2
-    this.spawnCar('e_kp_2_bay', getEdge('e_kp_2_bay').length * 0.48, 'PALIWO_PUSTE', 'CP');
+    // 1. Komora Paliw (KP) — układ od odbojnicy (dist=130 w dół): 1× olej silnikowy, 1× olej HV, 3× paliwo (Tor 1 i Tor 2!)
+    this.spawnCar('e_kp_1_bay', 130, 'OLEJ_SILNIKOWY', 'OS').alreadyStored = true;
+    this.spawnCar('e_kp_1_bay', 108, 'OLEJ_HV', 'HV').alreadyStored = true;
+    this.spawnCar('e_kp_1_bay', 86, 'PALIWO_PELNE', 'CF').alreadyStored = true;
+    this.spawnCar('e_kp_1_bay', 64, 'PALIWO_PELNE', 'CF').alreadyStored = true;
+    this.spawnCar('e_kp_1_bay', 42, 'PALIWO_PELNE', 'CF').alreadyStored = true;
+
+    this.spawnCar('e_kp_2_bay', 130, 'OLEJ_SILNIKOWY', 'OS').alreadyStored = true;
+    this.spawnCar('e_kp_2_bay', 108, 'OLEJ_HV', 'HV').alreadyStored = true;
+    this.spawnCar('e_kp_2_bay', 86, 'PALIWO_PELNE', 'CF').alreadyStored = true;
+    this.spawnCar('e_kp_2_bay', 64, 'PALIWO_PELNE', 'CF').alreadyStored = true;
+    this.spawnCar('e_kp_2_bay', 42, 'PALIWO_PUSTE', 'CP');
+
     // 2. Nowe materiały zjeżdżają WYŁĄCZNIE od dołu szybu S (tor wyjazdowy e_s_shaft_out)
     this.spawnCar('e_s_shaft_out', 92, 'PALIWO_PELNE', 'CF');
-    this.spawnCar('e_s_shaft_out', 118, 'OBUDOWY', 'MO');
+    this.spawnCar('e_s_shaft_out', 118, 'OBUDOWY_BLACHY', 'OB', 'G1');
     // 3. Pusty wóz na bocznicy F do wywiezienia
     this.spawnCar('e_f_mid', getEdge('e_f_mid').length * 0.45, 'PUSTY', 'WF');
     // 4. Puste jednostki oczekują po lewej/górnej stronie przed bramą do szybu S
     this.spawnCar('e_s_left_1', getEdge('e_s_left_1').length * 0.80, 'PUSTY', 'WP');
     this.spawnCar('e_s_left_1', getEdge('e_s_left_1').length * 0.52, 'PUSTY', 'WP');
+    // 5. Jedna pusta platforma podstawiona na początek na Wydawce (W) pod załadunek z kanału
+    this.spawnCar('e_w_main', getEdge('e_w_main').length * 0.52, 'PUSTY', 'WW');
 
-    // Maszyna na wywrocie W na start nieobecna
+    // Maszyna na kanale Wydawki W na start nieobecna (pierwsza wjedzie po kilku sekundach)
     this.wywrotMachine = {
       active: false,
-      label: 'Cisza na wywrocie',
+      label: 'Cisza na kanale Wydawki',
+      machineKind: 'loader',
       cargoNeeded: 'ROZLADUNEK',
+      stage: 'IDLE',
       progress: 0,
+      tiresTotal: 1,
+      tiresRemaining: 0,
+      partsTotal: 1,
+      partsRemaining: 0,
       waitingSec: 0,
-      maxWaitSec: 120,
+      maxWaitSec: 210,
     };
 
     // Harmonogram zleceń zmiany (ustalenia z szybowym + losowe KP + wywrot)
@@ -427,21 +591,23 @@ export class MineGameEngine {
       {
         id: 'ord_m_obudowy',
         source: 'SZYB',
-        title: 'Dostarcz obudowy górnicze z S → M',
-        cargo: 'OBUDOWY',
+        title: 'G1: Obudowy z blachami (platforma) z S → M',
+        cargo: 'OBUDOWY_BLACHY',
+        department: 'G1',
         count: 1,
         completed: 0,
         fromZone: 'S',
         toZone: 'M',
         triggerAtSec: 0,
         status: 'ACTIVE',
-        reward: 100,
+        reward: 105,
       },
       {
         id: 'ord_f_kont',
         source: 'SZYB',
-        title: 'Zjazd z S: kontener dla Firmy (F)',
+        title: 'C8: Kontener na rampę rozładunkową (F)',
         cargo: 'KONTENER_F',
+        department: 'C8',
         count: 1,
         completed: 0,
         fromZone: 'S',
@@ -451,9 +617,23 @@ export class MineGameEngine {
         reward: 125,
       },
       {
+        id: 'ord_t1_rolki',
+        source: 'SZYB',
+        title: 'T1: Rolki na drzewiarce z S → M (skład 6–14)',
+        cargo: 'ROLKI',
+        department: 'T1',
+        count: 1,
+        completed: 0,
+        fromZone: 'S',
+        toZone: 'M',
+        triggerAtSec: 75,
+        status: 'SCHEDULED',
+        reward: 115,
+      },
+      {
         id: 'ord_mw',
         source: 'SZYB',
-        title: 'Zjazd z S: kontener MW → KMW (przy M)',
+        title: 'KMW: Kontener MW → wepchnij do komory KMW',
         cargo: 'MW',
         count: 1,
         completed: 0,
@@ -462,6 +642,34 @@ export class MineGameEngine {
         triggerAtSec: 110,
         status: 'SCHEDULED',
         reward: 170,
+      },
+      {
+        id: 'ord_ga_stojaki',
+        source: 'SZYB',
+        title: 'GA: Stojaki (długie drewno na drzewiarce) → M',
+        cargo: 'STOJAKI',
+        department: 'GA',
+        count: 1,
+        completed: 0,
+        fromZone: 'S',
+        toZone: 'M',
+        triggerAtSec: 155,
+        status: 'SCHEDULED',
+        reward: 130,
+      },
+      {
+        id: 'ord_gw_rury',
+        source: 'SZYB',
+        title: 'GW: Rury wiertnicze na drzewiarce → M',
+        cargo: 'RURY_GW',
+        department: 'GW',
+        count: 1,
+        completed: 0,
+        fromZone: 'S',
+        toZone: 'M',
+        triggerAtSec: 205,
+        status: 'SCHEDULED',
+        reward: 135,
       },
       {
         id: 'ord_p_pbk',
@@ -534,15 +742,71 @@ export class MineGameEngine {
     this.emitHud();
   }
 
+  public getShiftClockMinutes(): number {
+    const frac = Math.max(0, Math.min(1, this.elapsedSec / Math.max(1, this.durationSec)));
+    return 6 * 60 + Math.floor(frac * 8 * 60); // I zmiana: 06:00 -> 14:00
+  }
+
+  public getShiftClockStr(): string {
+    const totalMin = this.getShiftClockMinutes();
+    const hh = Math.floor(totalMin / 60);
+    const mm = totalMin % 60;
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  }
+
+  public isPeopleTransportActive(): boolean {
+    return this.getShiftClockMinutes() < 8 * 60;
+  }
+
   public startShift(): void {
     mineAudio.unlock();
     if (this.phase === 'TITLE_MENU') {
       this.setupWorldForShift();
     }
+    if (QUICK_START_MAP) {
+      this.phase = 'PLAYING';
+      mineAudio.playShaftBell();
+      this.emitHud();
+      return;
+    }
+    // Najpierw o 06:00 operator wypełnia Książkę Pracy Maszyny (OC + podpis)
+    this.phase = 'LOGBOOK_START';
+    this.emitHud();
+  }
+
+  public submitStartLogbook(signature: string): void {
+    mineAudio.unlock();
+    this.progress.operatorSignature = signature;
+    saveProgress(this.progress);
     this.phase = 'PLAYING';
     mineAudio.playShaftBell();
-    this.pushRadio('Szybowy', 'Zmiana rozpoczęta. Szerokości na torach!', 'ok');
+    this.pushRadio(
+      'Operator',
+      `06:00 — Książka pracy LDS podpisana (${signature}), OC wykonane. Zaczynamy I zmianę na Zajezdni!`,
+      'ok'
+    );
+    this.pushRadio(
+      'Szybowy',
+      'Do 08:00 na szybie S trwają jazdy ludzi — brama S zamknięta. Materiały i puste ruszają punktualnie o 08:00.',
+      'normal'
+    );
+    this.pushRadio(
+      'System',
+      'Telefon z KMW: na zmianie będziemy zamawiać kontenery MW — po wepchnięciu pod KMW odbierzemy je od razu w komorze.',
+      'normal'
+    );
     this.emitHud();
+  }
+
+  public submitEndLogbook(signature: string): void {
+    this.progress.operatorSignature = signature;
+    saveProgress(this.progress);
+    this.pushRadio(
+      'Operator',
+      `Książka pracy LDS zamknięta (${signature}) — maszyna oddana sprawna.`,
+      'ok'
+    );
+    this.finalizeShiftSummary();
   }
 
   public togglePause(): void {
@@ -559,8 +823,15 @@ export class MineGameEngine {
     this.finishShift();
   }
 
-  public setNotch(n: -2 | -1 | 0 | 1 | 2): void {
+  public setNotch(n: -3 | -2 | -1 | 0 | 1 | 2 | 3): void {
     mineAudio.unlock();
+    if (this.loco.derailed) {
+      this.loco.notch = 0;
+      this.loco.faultTimer = 2.0;
+      this.loco.faultMessage = 'Lokomotywa WYKOLEJONA — kliknij „Nastaw LDS”, aby konwojent postawił ją na tory!';
+      this.emitHud();
+      return;
+    }
     if (n !== 0 && !this.operator.inLoco) {
       this.loco.notch = 0;
       this.loco.faultTimer = 2.0;
@@ -700,8 +971,17 @@ export class MineGameEngine {
   }
 
   public stepNotch(delta: number): void {
-    const next = Math.max(-2, Math.min(2, this.loco.notch + delta)) as -2 | -1 | 0 | 1 | 2;
+    const next = Math.max(-3, Math.min(3, this.loco.notch + delta)) as -3 | -2 | -1 | 0 | 1 | 2 | 3;
     this.setNotch(next);
+  }
+
+  public commandRerailLoco(): void {
+    mineAudio.unlock();
+    if (!this.loco.derailed) return;
+    this.konwojent.task = { type: 'RERAIL_LOCO', progress: 0 };
+    this.konwojent.statusText = 'Idzie nastawić wykolejoną LDS';
+    this.pushRadio('Konwojent', 'Biegnę z lewarkiem nastawić lokomotywę LDS na szyny!', 'normal');
+    this.emitHud();
   }
 
   public emergencyBrake(): void {
@@ -766,14 +1046,19 @@ export class MineGameEngine {
     this.konwojent.workTimer = 0.35;
 
     const node = getNode(def.nodeId);
-    const isStiff = sw.resistance > 1;
+    const dustPenalty = Math.floor(sw.dust / 35);
+    const effectiveResistance = sw.resistance + dustPenalty;
+    const isStiff = effectiveResistance > 1;
     sw.pullsDone += 1;
 
-    if (sw.pullsDone < sw.resistance) {
+    if (sw.pullsDone < effectiveResistance) {
       mineAudio.playSwitchClick(true, false);
-      this.spawnSparks(node.x, node.y, 4, '#f59e0b');
+      this.spawnSparks(node.x, node.y, 4, dustPenalty > 0 ? '#a8a29e' : '#f59e0b');
       this.shakeAmount = Math.max(this.shakeAmount, 1.5);
-      this.konwojent.statusText = `Szarpie ${def.label} (${sw.pullsDone}/${sw.resistance}) — klikaj dalej!`;
+      this.konwojent.statusText =
+        dustPenalty > 0
+          ? `Zapylony ${def.label} (${sw.pullsDone}/${effectiveResistance}) — przedmuchaj powietrzem!`
+          : `Szarpie ${def.label} (${sw.pullsDone}/${effectiveResistance}) — klikaj dalej!`;
       this.konwojent.task = { type: 'IDLE' };
     } else {
       sw.state = sw.state === 0 ? 1 : 0;
@@ -786,10 +1071,102 @@ export class MineGameEngine {
     this.emitHud();
   }
 
+  public commandBlowAir(airPointId: string): void {
+    mineAudio.unlock();
+    const ap = AIR_POINTS.find((a) => a.id === airPointId);
+    if (!ap) return;
+    this.konwojent.task = {
+      type: 'BLOW_AIR',
+      airPointId: ap.id,
+      x: ap.x,
+      y: ap.y,
+      progress: 0,
+    };
+    this.konwojent.statusText = `Idzie po powietrze (${ap.label})`;
+    this.emitHud();
+  }
+
+  public requestShaftMaterials(cargo: CargoType, department: string, count: number): void {
+    mineAudio.unlock();
+    const qty = Math.max(1, Math.min(4, Math.round(count)));
+    const def = CARGO_CATALOG[cargo];
+    const toZone: ZoneId =
+      cargo === 'MW'
+        ? 'KMW'
+        : cargo === 'KONTENER_F'
+        ? 'F'
+        : cargo === 'PALIWO_PELNE' || cargo === 'OLEJ_SILNIKOWY' || cargo === 'OLEJ_HV'
+        ? 'KP'
+        : cargo === 'PUSTY' || cargo === 'OPONY_C'
+        ? 'W'
+        : 'M';
+
+    const ordId = `ord_phone_${Math.floor(this.elapsedSec)}_${Math.floor(Math.random() * 999)}`;
+    if (cargo !== 'PUSTY') {
+      this.orders.push({
+        id: ordId,
+        source: toZone === 'KP' ? 'KP' : 'SZYB',
+        title: `Tel. ${department}: ${qty}× ${def.shortLabel} → ${toZone}`,
+        cargo,
+        department,
+        count: qty,
+        completed: 0,
+        fromZone: 'S',
+        toZone,
+        triggerAtSec: this.elapsedSec,
+        status: 'ACTIVE',
+        reward: 95 + qty * 25,
+      });
+      this.stats.ordersTotal = this.orders.length;
+    }
+
+    for (let i = 0; i < qty; i++) {
+      this.shaftQueue.push({
+        cargo,
+        code: department.slice(0, 2).toUpperCase(),
+        orderId: cargo !== 'PUSTY' ? ordId : undefined,
+        department: department === 'KP' || department === 'KMW' || department === 'W' ? undefined : department,
+      });
+    }
+
+    mineAudio.playShaftBell();
+    this.pushRadio(
+      'Szybowy',
+      `Przyjęto telefonicznie: ${qty}× ${def.shortLabel} dla ${department}. ${
+        this.gateReady ? 'Opuszczam klatką na stronę NOWE!' : 'Zjadą punktualnie po 08:00.'
+      }`,
+      'ok'
+    );
+    this.emitHud();
+  }
+
+  public addManualMaterialLog(cargo: CargoType, department: string, count: number): void {
+    this.materialLog.unshift({
+      id: `mlog_${Date.now()}_${Math.random()}`,
+      timeStr: this.getShiftClockStr(),
+      cargo,
+      department,
+      count: Math.max(1, Math.round(count)),
+      manual: true,
+    });
+    this.emitHud();
+  }
+
+  public incrementDisbursed(delta = 1): void {
+    this.disbursedCount = Math.max(0, this.disbursedCount + delta);
+    this.emitHud();
+  }
+
   public commandCarAction(carId: string): void {
     mineAudio.unlock();
     const car = this.cars.find((c) => c.id === carId);
     if (!car) return;
+
+    // Jeśli aktywny jest tryb nielegalnego łańcucha (wekslowanie między torami!)
+    if (this.chainMode) {
+      this.toggleChainToCar(carId);
+      return;
+    }
 
     if (car.coupledToLoco) {
       this.konwojent.task = { type: 'UNCOUPLE', carId };
@@ -814,6 +1191,65 @@ export class MineGameEngine {
     this.emitHud();
   }
 
+  public toggleChainMode(): void {
+    mineAudio.unlock();
+    if (this.chainCarId) {
+      this.chainCarId = null;
+      this.chainMode = false;
+      mineAudio.playCouple();
+      this.pushRadio('Konwojent', 'Łańcuch odpięty i schowany na lokomotywę.', 'normal');
+      this.emitHud();
+      return;
+    }
+    this.chainMode = !this.chainMode;
+    this.pushRadio(
+      'Konwojent',
+      this.chainMode
+        ? 'Tryb ŁAŃCUCHA (nielegalne wekslowanie!) — kliknij wagon w zasięgu (do 88 px), aby przypiąć hak. Uwaga na wykolejenie i mandat BHP!'
+        : 'Wyłączono tryb łańcucha.',
+      this.chainMode ? 'urgent' : 'normal'
+    );
+    this.emitHud();
+  }
+
+  public toggleChainToCar(carId: string): void {
+    const car = this.cars.find((c) => c.id === carId);
+    if (!car) return;
+    if (this.chainCarId === carId) {
+      this.chainCarId = null;
+      this.chainMode = false;
+      mineAudio.playCouple();
+      this.pushRadio('Konwojent', `Odpięto łańcuch z ${car.code}.`, 'normal');
+      this.emitHud();
+      return;
+    }
+    if (car.coupledToLoco) {
+      this.pushRadio('Konwojent', `${car.code} jest już podpięty normalnym sprzęgiem!`, 'normal');
+      this.emitHud();
+      return;
+    }
+    const dist = Math.hypot(car.worldX - this.loco.worldX, car.worldY - this.loco.worldY);
+    if (dist > 88) {
+      this.pushRadio(
+        'Konwojent',
+        `Za daleko na łańcuch (${Math.round(dist)} px, maks. 88 px) — podjedź bliżej lokomotywą LDS!`,
+        'urgent'
+      );
+      this.emitHud();
+      return;
+    }
+    this.chainCarId = car.id;
+    this.chainMode = false;
+    mineAudio.playCouple();
+    this.spawnSparks(car.worldX, car.worldY, 6, '#f97316');
+    this.pushRadio(
+      'Konwojent',
+      `Przypięto ŁAŃCUCH do ${car.code}! Przejedź przez rozjazd, przełóż go i ciągnij wagon po równoległym torze (nie przekraczaj zasięgu!).`,
+      'urgent'
+    );
+    this.emitHud();
+  }
+
   public commandUncoupleById(carId: string): void {
     const car = this.cars.find((c) => c.id === carId);
     if (!car || !car.coupledToLoco) return;
@@ -822,6 +1258,15 @@ export class MineGameEngine {
 
   public commandToggleGate(): void {
     mineAudio.unlock();
+    if (!this.gateReady && this.isPeopleTransportActive()) {
+      this.pushRadio(
+        'Szybowy',
+        `Trwają jazdy ludzi (jest ${this.getShiftClockStr()}). Brama przed szybem S otworzy się punktualnie o 08:00.`,
+        'urgent'
+      );
+      this.emitHud();
+      return;
+    }
     const gx = (SHAFT_GATE.x1 + SHAFT_GATE.x2) / 2;
     const gy = SHAFT_GATE.y;
     const dist = Math.hypot(this.konwojent.x - gx, this.konwojent.y - gy);
@@ -1141,6 +1586,7 @@ export class MineGameEngine {
     this.updateRollingCars(dt);
     this.updateSwitchLocks();
     this.updateGateAndWinch(dt);
+    this.updateChainTowing(dt);
     this.updateKonwojent(dt);
     this.updateOperator(dt);
     if (!MAP_BUILD_MODE) {
@@ -1808,8 +2254,12 @@ export class MineGameEngine {
     const facingForwardCab = this.operator.cabSide === 'front';
     // Driving from the cab facing travel direction = 100% speed; opposite cab = slower (60%)
     const targetSpeed =
-      this.loco.fuel <= 0 || !hasOperator
+      this.loco.fuel <= 0 || !hasOperator || this.loco.derailed
         ? 0
+        : this.loco.notch === 3
+        ? facingForwardCab
+          ? 98
+          : 58
         : this.loco.notch === 2
         ? facingForwardCab
           ? 64
@@ -1826,7 +2276,42 @@ export class MineGameEngine {
         ? !facingForwardCab
           ? -64
           : -32
+        : this.loco.notch === -3
+        ? !facingForwardCab
+          ? -98
+          : -54
         : 0;
+
+    // Ryzyko wykolejenia LDS na maksymalnej prędkości (+3 / -3) na uszkodzonym torze lub zapylonym/ciężkim rozjeździe!
+    if (this.derailCheckCooldown > 0) this.derailCheckCooldown -= dt;
+    if (!this.loco.derailed && Math.abs(this.loco.notch) === 3 && Math.abs(this.loco.speed) > 74 && this.derailCheckCooldown <= 0) {
+      const cond = this.trackConditions[this.loco.edgeId];
+      const nearBadSwitch = SWITCH_DEFS.some((sd) => {
+        const sw = this.switches[sd.id];
+        if (!sw || (sw.dust < 45 && sw.resistance <= 1)) return false;
+        const n = getNode(sd.nodeId);
+        return Math.hypot(n.x - this.loco.worldX, n.y - this.loco.worldY) <= 20;
+      });
+      if (cond === 'damaged' || nearBadSwitch) {
+        this.derailCheckCooldown = 1.8;
+        if (Math.random() < (cond === 'damaged' ? 0.55 : 0.35)) {
+          this.loco.derailed = true;
+          this.loco.notch = 0;
+          this.loco.speed = 0;
+          this.shakeAmount = Math.max(this.shakeAmount, 6);
+          this.spawnSparks(this.loco.worldX, this.loco.worldY, 16, '#ef4444');
+          mineAudio.playFault();
+          this.loco.faultTimer = 5.0;
+          this.loco.faultMessage = 'WYKOLEJENIE LDS na max prędkości! Wyślij konwojenta (Nastaw LDS).';
+          this.pushRadio(
+            'Operator',
+            'Wykoleiło lokomotywę LDS na maksymalnej prędkości! Trzeba ją nastawić na tory.',
+            'urgent'
+          );
+          this.emitHud();
+        }
+      }
+    }
 
     const accel = Math.abs(targetSpeed) > Math.abs(this.loco.speed) ? 28 : 42;
     if (this.loco.speed < targetSpeed) {
@@ -2077,6 +2562,78 @@ export class MineGameEngine {
     }
   }
 
+  private updateChainTowing(dt: number): void {
+    if (this.chainFineCooldown > 0) this.chainFineCooldown -= dt;
+    if (!this.chainCarId) {
+      this.chainFineRisk = Math.max(0, this.chainFineRisk - dt * 5);
+      return;
+    }
+    const car = this.cars.find((c) => c.id === this.chainCarId);
+    if (!car || car.coupledToLoco) {
+      this.chainCarId = null;
+      return;
+    }
+
+    const dx = this.loco.worldX - car.worldX;
+    const dy = this.loco.worldY - car.worldY;
+    const dist = Math.hypot(dx, dy);
+
+    // Przekroczenie maksymalnej odległości łańcucha → wykolejenie / wywalenie materiału z toru + nastawianie (-80 zł)!
+    if (dist > 106) {
+      this.chainCarId = null;
+      this.loco.notch = 0;
+      this.loco.speed = 0;
+      car.rollSpeed = 0;
+      car.damagedLoad = true;
+      const penalty = 80;
+      this.progress.budget = Math.max(0, this.progress.budget - penalty);
+      this.stats.earnedBudget -= penalty;
+      this.spawnSparks(car.worldX, car.worldY, 14, '#ef4444');
+      this.shakeAmount = Math.max(this.shakeAmount, 5);
+      mineAudio.playFault();
+      this.loco.faultTimer = 3.5;
+      this.loco.faultMessage = `WYKOLEJENIE na łańcuchu! Przekroczono odległość — nastawianie składu (-${penalty} zł).`;
+      this.pushRadio(
+        'Konwojent',
+        `Za daleko na łańcuchu! Wywaliło ${car.code} z toru — nastawiamy skład (-${penalty} zł).`,
+        'urgent'
+      );
+      this.emitHud();
+      return;
+    }
+
+    // Gdy lokomotywa jedzie, ciągnie wagon po JEGO własnym torowisku (słucha przełożonego rozjazdu!)
+    if (Math.abs(this.loco.speed) > 1.2 && dist > 26) {
+      const locoVx = Math.cos(this.loco.angle) * this.loco.speed * this.loco.dir;
+      const locoVy = Math.sin(this.loco.angle) * this.loco.speed * this.loco.dir;
+      const carDirX = Math.cos(car.angle);
+      const carDirY = Math.sin(car.angle);
+      const proj = locoVx * carDirX + locoVy * carDirY;
+      if (Math.abs(proj) > 1) {
+        car.rollSpeed = proj * 0.94;
+      }
+
+      // Nielegalne wekslowanie zwiększa ryzyko mandatu od dozoru BHP!
+      this.chainFineRisk = Math.min(100, this.chainFineRisk + dt * 11);
+      if (this.chainFineRisk >= 100 && this.chainFineCooldown <= 0) {
+        this.chainFineRisk = 25;
+        this.chainFineCooldown = 45;
+        const fine = 100;
+        this.progress.budget = Math.max(0, this.progress.budget - fine);
+        this.stats.earnedBudget -= fine;
+        mineAudio.playFault();
+        this.loco.faultTimer = 3.2;
+        this.loco.faultMessage = `MANDAT BHP (-${fine} zł): nielegalne wekslowanie na łańcuch!`;
+        this.pushRadio(
+          'System',
+          `Dozór BHP: Przyłapano załogę LDS na nielegalnym wekslowaniu na łańcuch! Mandat -${fine} zł.`,
+          'urgent'
+        );
+        this.emitHud();
+      }
+    }
+  }
+
   private updateKonwojent(dt: number): void {
     this.konwojent.workTimer = Math.max(0, this.konwojent.workTimer - dt);
     const task = this.konwojent.task;
@@ -2258,6 +2815,78 @@ export class MineGameEngine {
       } else {
         moving = true;
       }
+    } else if (task.type === 'BLOW_AIR') {
+      tx = task.x;
+      ty = task.y;
+      if (Math.hypot(tx - this.konwojent.x, ty - this.konwojent.y) <= 22) {
+        if (task.progress === 0) {
+          mineAudio.playAirBlast();
+        }
+        task.progress += dt * 0.85;
+        this.konwojent.workTimer = 0.3;
+        this.konwojent.statusText = `Przedmuchuje rozjazdy ${Math.round(task.progress * 100)}%`;
+        const ap = AIR_POINTS.find((a) => a.id === task.airPointId);
+        if (ap && Math.random() < dt * 16) {
+          for (const sid of ap.switchIds) {
+            const sdef = getSwitchDef(sid);
+            const sn = getNode(sdef.nodeId);
+            this.particles.push({
+              x: sn.x + (Math.random() - 0.5) * 10,
+              y: sn.y + (Math.random() - 0.5) * 10,
+              vx: (Math.random() - 0.5) * 26,
+              vy: (Math.random() - 0.5) * 26,
+              life: 0,
+              maxLife: 0.45 + Math.random() * 0.25,
+              size: 2 + Math.random() * 2,
+              color: Math.random() < 0.4 ? '#bae6fd' : '#d6d3d1',
+              kind: 'dust',
+            });
+          }
+        }
+        if (task.progress >= 1) {
+          if (ap) {
+            for (const sid of ap.switchIds) {
+              if (this.switches[sid]) {
+                this.switches[sid].dust = 0;
+                this.switches[sid].pullsDone = 0;
+              }
+            }
+            this.pushRadio(
+              'Konwojent',
+              `Rozjazdy przedmuchane sprężonym powietrzem (${ap.label}) — teraz chodzą lekko!`,
+              'ok'
+            );
+          }
+          this.konwojent.task = { type: 'IDLE' };
+          this.konwojent.statusText = 'Rozjazdy oczyszczone';
+          this.emitHud();
+        }
+      } else {
+        moving = true;
+      }
+    } else if (task.type === 'RERAIL_LOCO') {
+      tx = this.loco.worldX;
+      ty = this.loco.worldY;
+      if (Math.hypot(tx - this.konwojent.x, ty - this.konwojent.y) <= 24) {
+        task.progress += dt * 0.38;
+        this.konwojent.workTimer = 0.3;
+        this.konwojent.statusText = `Nastawia LDS na tory ${Math.round(task.progress * 100)}%`;
+        if (Math.random() < dt * 8) {
+          this.spawnSparks(tx, ty, 1, '#facc15');
+        }
+        if (task.progress >= 1) {
+          this.loco.derailed = false;
+          this.loco.faultMessage = null;
+          this.loco.faultTimer = 0;
+          mineAudio.playRepair();
+          this.pushRadio('Konwojent', 'Lokomotywa LDS nastawiona na tory — jedź wolniej po uszkodzonych odcinkach!', 'ok');
+          this.konwojent.task = { type: 'IDLE' };
+          this.konwojent.statusText = 'LDS nastawiona';
+          this.emitHud();
+        }
+      } else {
+        moving = true;
+      }
     }
 
     if (moving) {
@@ -2370,21 +2999,21 @@ export class MineGameEngine {
     const targetCross = this.crossingOpen ? 1 : 0;
     this.crossingAnim += (targetCross - this.crossingAnim) * Math.min(1, dt * 6);
 
-    // Automatyczne otwarcie bramy przez sygnalistę o wyznaczonej godzinie
-    if (!this.gateReady && this.elapsedSec >= SHAFT_GATE.openWindowSec) {
+    // Automatyczne otwarcie bramy przez szybowego punktualnie o 08:00 (koniec jazd ludzi!)
+    if (!this.gateReady && !this.isPeopleTransportActive()) {
       this.gateReady = true;
       if (!this.gateOpen) {
         this.gateOpen = true;
         mineAudio.playShaftBell();
         this.pushRadio(
           'Szybowy',
-          'Wybiła godzina wysyłki! Otworzyłem bramę przed szybem S — podepchnij puste, odbiorę je pojedynczo.',
+          'Wybiła 08:00 — koniec jazd ludzi! Otwieram bramę przed szybem S, ruszamy z opuszczaniem i wydawaniem jednostek.',
           'ok'
         );
       } else {
         this.pushRadio(
           'Szybowy',
-          'Okno wysyłki pustych aktywne — szyb S odbiera puste jednostki pojedynczo.',
+          '08:00 — okno materiałowe otwarte, szyb S przyjmuje puste i opuszcza nowe jednostki.',
           'normal'
         );
       }
@@ -2425,7 +3054,15 @@ export class MineGameEngine {
     const pusherOutRetractDur = Math.max(0.32, 0.72 - pusherOutLv * 0.13);
     const emptyEligible = (c: RailCar): boolean => {
       if (c.coupledToLoco) return false;
-      if (c.cargo !== 'PUSTY' && c.cargo !== 'PALIWO_PUSTE') return false;
+      if (
+        c.cargo !== 'PUSTY' &&
+        c.cargo !== 'PALIWO_PUSTE' &&
+        c.cargo !== 'OPONY_MASZYNY' &&
+        c.cargo !== 'CZESCI_MASZYNY'
+      ) {
+        return false;
+      }
+      if (!this.gateReady) return false;
       if (c.edgeId === 'e_s_shaft_in') return true;
       if (!this.gateOpen) return false;
       return (
@@ -2515,6 +3152,12 @@ export class MineGameEngine {
         this.shaftPusherOutAnim = Math.max(0, this.shaftPusherOutAnim - dt * 2.5);
         this.shaftCageClosedAnim = Math.max(0, this.shaftCageClosedAnim - dt * 2.5);
         this.shaftCageAnim = 0;
+
+        // Przed 08:00 trwają jazdy ludzi — klatka nie obsługuje wozów materiałowych
+        if (!this.gateReady) {
+          this.winchTargetCarId = null;
+          break;
+        }
 
         const nextEmpty = pickNextEmpty();
         if (nextEmpty) {
@@ -2678,9 +3321,16 @@ export class MineGameEngine {
             // Wyłaniamy nowy pełny wóz w środku klatki i wypychamy go wypychakiem na stronę NOWE!
             const incoming = this.shaftCageCargo;
             this.shaftCageCargo = null;
-            const created = this.spawnCar('e_s_shaft_out', 2, incoming.cargo, incoming.code);
+            const created = this.spawnCar('e_s_shaft_out', 2, incoming.cargo, incoming.code, incoming.department);
             this.shaftPushOutCarId = created.id;
             mineAudio.playShaftBell();
+            this.materialLog.unshift({
+              id: `mlog_${this.carSeq}_${Math.floor(this.elapsedSec)}`,
+              timeStr: this.getShiftClockStr(),
+              cargo: incoming.cargo,
+              department: incoming.department || CARGO_CATALOG[incoming.cargo].defaultDestination,
+              count: 1,
+            });
             if (incoming.orderId) {
               const ord = this.orders.find((o) => o.id === incoming.orderId);
               if (ord) {
@@ -2767,9 +3417,9 @@ export class MineGameEngine {
   }
 
   private updateOrdersAndEvents(dt: number): void {
-    // Aktywacja zaplanowanych zjazdów z szybu S → wstawiane do kolejki klatki 1-wozowej (zjeżdżają od dołu!)
+    // Aktywacja zaplanowanych zjazdów z szybu S — dopiero od 08:00 po jazdach ludzi
     this.nextSzybSpawnCheck -= dt;
-    if (this.nextSzybSpawnCheck <= 0) {
+    if (this.nextSzybSpawnCheck <= 0 && this.gateReady) {
       this.nextSzybSpawnCheck = 2.0;
       for (const ord of this.orders) {
         if (ord.status === 'SCHEDULED' && this.elapsedSec >= ord.triggerAtSec) {
@@ -2778,8 +3428,9 @@ export class MineGameEngine {
             if (!alreadyQueued) {
               this.shaftQueue.push({
                 cargo: ord.cargo,
-                code: ord.cargo === 'MW' ? 'MW' : 'SZ',
+                code: ord.cargo === 'MW' ? 'MW' : ord.department || 'SZ',
                 orderId: ord.id,
+                department: ord.department,
               });
               this.pushRadio(
                 'Szybowy',
@@ -2847,64 +3498,526 @@ export class MineGameEngine {
       }
     }
 
-    // Losowe podjeżdżanie maszyn na wywrot (W)
+    // Losowe wjeżdżanie maszyn górniczych na kanał Wydawki (W) do rozbiórki przez spawacza i 2 pomocników
     if (!this.wywrotMachine.active && this.elapsedSec >= this.nextWywrotEventSec) {
-      this.nextWywrotEventSec = this.elapsedSec + 130 + Math.random() * 60;
-      const machineNames = ['Ładowarka ŁK-1', 'Wóz odstawczy CB', 'Maszyna transportowa', 'Platforma wydawkowa'];
-      const label = machineNames[Math.floor(Math.random() * machineNames.length)];
+      this.nextWywrotEventSec = this.elapsedSec + 115 + Math.random() * 55;
+      const machinePool: Array<{
+        label: string;
+        kind: MachineAtWywrot['machineKind'];
+        tires: number;
+        parts: number;
+      }> = [
+        { label: 'Ładowarka ŁK-1', kind: 'loader', tires: 1, parts: 1 },
+        { label: 'Wóz odstawczy CB', kind: 'haul_truck', tires: 1, parts: 2 },
+        { label: 'Wiertnica górnicza', kind: 'drill_rig', tires: 1, parts: 1 },
+        { label: 'Wóz transportowy', kind: 'transporter', tires: 1, parts: 1 },
+      ];
+      const pick = machinePool[Math.floor(Math.random() * machinePool.length)];
       this.wywrotMachine = {
         active: true,
-        label,
-        cargoNeeded: 'ROZLADUNEK',
+        label: pick.label,
+        machineKind: pick.kind,
+        cargoNeeded: 'PUSTY',
+        stage: 'CUTTING',
         progress: 0,
+        tiresTotal: pick.tires,
+        tiresRemaining: pick.tires,
+        partsTotal: pick.parts,
+        partsRemaining: pick.parts,
         waitingSec: 0,
-        maxWaitSec: 125,
+        maxWaitSec: 260,
+        notifiedWait: false,
       };
-      this.orders.push({
-        id: `ord_wywrot_${Math.floor(this.elapsedSec)}`,
-        source: 'WYWROT',
-        title: `Wywrot W: obsłuż ${label} (podjedź LDS)`,
-        cargo: 'MASZYNA_WYWROT',
-        count: 1,
-        completed: 0,
-        fromZone: 'W',
-        toZone: 'W',
-        triggerAtSec: this.elapsedSec,
-        status: 'ACTIVE',
-        reward: 130,
-      });
-      this.stats.ordersTotal = this.orders.length;
-      this.pushRadio('Wywrot', `${label} podjechała na wywrot W — podjedź LDS do rozładunku!`, 'urgent');
+      this.pushRadio(
+        'Wywrot',
+        `${pick.label} wjechała na kanał Wydawki W! Spawacz i pomocnicy zaczynają rozbiórkę — podstawiaj puste platformy na tor W.`,
+        'urgent'
+      );
       this.emitHud();
     }
 
     if (this.wywrotMachine.active) {
       this.wywrotMachine.waitingSec += dt;
-      const locoAtW = ZONE_MAP.W.edges.includes(this.loco.edgeId) && Math.abs(this.loco.speed) < 8;
-      if (locoAtW) {
-        this.wywrotMachine.progress = Math.min(100, this.wywrotMachine.progress + dt * 28);
+
+      if (this.wywrotMachine.stage === 'CUTTING') {
+        this.wywrotMachine.progress = Math.min(100, this.wywrotMachine.progress + dt * 11.5);
+        // Iskry ze spawania / cięcia palnikiem na kanale Wydawki
+        if (Math.random() < dt * 14) {
+          this.particles.push({
+            x: 716 + (Math.random() - 0.5) * 20,
+            y: 833 + (Math.random() - 0.5) * 14,
+            vx: (Math.random() - 0.5) * 28,
+            vy: (Math.random() - 0.5) * 28 - 8,
+            life: 0,
+            maxLife: 0.28 + Math.random() * 0.25,
+            size: 1.5 + Math.random() * 1.3,
+            color: Math.random() < 0.35 ? '#e0f2fe' : '#fde047',
+            kind: 'spark',
+          });
+        }
         if (this.wywrotMachine.progress >= 100) {
-          this.wywrotMachine.active = false;
-          this.stats.machinesUnloaded += 1;
-          const activeW = this.orders.find((o) => o.source === 'WYWROT' && o.status === 'ACTIVE');
-          if (activeW) {
-            activeW.completed = 1;
-            activeW.status = 'DONE';
-            this.stats.ordersDone += 1;
-            this.stats.earnedBudget += activeW.reward;
-            this.progress.budget += activeW.reward;
+          this.wywrotMachine.stage = 'WAIT_FLATBED';
+          this.wywrotMachine.notifiedWait = false;
+        }
+      }
+
+      if (this.wywrotMachine.stage === 'WAIT_FLATBED') {
+        // Szukamy zaparkowanej pustej platformy na torze Wydawki (W)
+        const emptyFlatbed = this.cars.find(
+          (c) =>
+            c.cargo === 'PUSTY' &&
+            ZONE_MAP.W.edges.includes(c.edgeId) &&
+            (!c.coupledToLoco || Math.abs(this.loco.speed) < 5)
+        );
+        if (emptyFlatbed) {
+          const loadTires = this.wywrotMachine.tiresRemaining > 0;
+          if (loadTires) {
+            this.wywrotMachine.tiresRemaining -= 1;
+            emptyFlatbed.cargo = 'OPONY_MASZYNY';
+            emptyFlatbed.code = 'OP';
+            this.orders.push({
+              id: `ord_wywrot_op_${Math.floor(this.elapsedSec)}_${Math.floor(Math.random() * 999)}`,
+              source: 'WYWROT',
+              title: `Wydawka W: wywieź ściągnięte opony (${this.wywrotMachine.label}) → Szyb S`,
+              cargo: 'OPONY_MASZYNY',
+              count: 1,
+              completed: 0,
+              fromZone: 'W',
+              toZone: 'S',
+              triggerAtSec: this.elapsedSec,
+              status: 'ACTIVE',
+              reward: 115,
+            });
+            this.stats.ordersTotal = this.orders.length;
+            this.pushRadio(
+              'Wywrot',
+              `Opony z ${this.wywrotMachine.label} załadowane na platformę na W — zabierz je na Szyb S!`,
+              'ok'
+            );
+          } else if (this.wywrotMachine.partsRemaining > 0) {
+            this.wywrotMachine.partsRemaining -= 1;
+            emptyFlatbed.cargo = 'CZESCI_MASZYNY';
+            emptyFlatbed.code = 'CM';
+            this.orders.push({
+              id: `ord_wywrot_cm_${Math.floor(this.elapsedSec)}_${Math.floor(Math.random() * 999)}`,
+              source: 'WYWROT',
+              title: `Wydawka W: wywieź pocięte części (${this.wywrotMachine.label}) → Szyb S`,
+              cargo: 'CZESCI_MASZYNY',
+              count: 1,
+              completed: 0,
+              fromZone: 'W',
+              toZone: 'S',
+              triggerAtSec: this.elapsedSec,
+              status: 'ACTIVE',
+              reward: 135,
+            });
+            this.stats.ordersTotal = this.orders.length;
+            this.pushRadio(
+              'Wywrot',
+              `Pocięte części ${this.wywrotMachine.label} załadowane na platformę na W — wywieź na Szyb S!`,
+              'ok'
+            );
           }
-          mineAudio.playSuccess();
-          this.pushRadio('Wywrot', 'Maszyna rozładowana i odjechała! (+130 zł)', 'ok');
+
+          mineAudio.playCouple();
+
+          if (this.wywrotMachine.tiresRemaining <= 0 && this.wywrotMachine.partsRemaining <= 0) {
+            this.wywrotMachine.active = false;
+            this.wywrotMachine.stage = 'IDLE';
+            this.wywrotMachine.progress = 0;
+            this.stats.machinesUnloaded += 1;
+            this.stats.earnedBudget += 90;
+            this.progress.budget += 90;
+            mineAudio.playSuccess();
+            this.pushRadio(
+              'Wywrot',
+              `${this.wywrotMachine.label} rozebrana do czysta! Premia za obsługę kanału +90 zł.`,
+              'ok'
+            );
+          } else {
+            this.wywrotMachine.stage = 'CUTTING';
+            this.wywrotMachine.progress = 0;
+          }
+          this.emitHud();
+        } else if (!this.wywrotMachine.notifiedWait) {
+          this.wywrotMachine.notifiedWait = true;
+          const what = this.wywrotMachine.tiresRemaining > 0 ? 'ściągnięte opony' : 'pocięte części';
+          this.pushRadio(
+            'Wywrot',
+            `Wydawka W: mamy gotowe ${what} (${this.wywrotMachine.label}) — podstaw pustą platformę na tor W!`,
+            'urgent'
+          );
           this.emitHud();
         }
-      } else if (this.wywrotMachine.waitingSec >= this.wywrotMachine.maxWaitSec) {
-        this.wywrotMachine.active = false;
-        const activeW = this.orders.find((o) => o.source === 'WYWROT' && o.status === 'ACTIVE');
-        if (activeW) activeW.status = 'MISSED';
-        this.pushRadio('Wywrot', 'Maszyna nie doczekała się rozładunku i zjechała z kolejki.', 'urgent');
+      }
+    }
+
+    // === 1. Narastanie pyłu na rozjazdach od szybu S do Wydawki W i w górę do R4–R5 ===
+    for (const sid of DUSTY_SWITCH_IDS) {
+      const sw = this.switches[sid];
+      if (sw && sw.dust < 100) {
+        sw.dust = Math.min(100, sw.dust + dt * 0.09);
+      }
+    }
+
+    // === 2. Dobudówka Komory Paliw (KP) — paliwiak wjeżdża łukiem zza prawej krawędzi mapy, tankuje i łukiem wyjeżdża (bez wchodzenia na tory!) ===
+    const evalQuad = (
+      p0: { x: number; y: number },
+      cp: { x: number; y: number },
+      p1: { x: number; y: number },
+      t: number
+    ) => {
+      const u = 1 - t;
+      const x = u * u * p0.x + 2 * u * t * cp.x + t * t * p1.x;
+      const y = u * u * p0.y + 2 * u * t * cp.y + t * t * p1.y;
+      const dx = 2 * u * (cp.x - p0.x) + 2 * t * (p1.x - cp.x);
+      const dy = 2 * u * (cp.y - p0.y) + 2 * t * (p1.y - cp.y);
+      return { x, y, angle: Math.atan2(dy, dx) };
+    };
+
+    if (this.kpStation.phase === 'IDLE' && this.elapsedSec >= this.kpStation.nextArrivalSec) {
+      const kpMachines = ['Paliwiak G1', 'Paliwiak C7', 'Paliwiak GA', 'Paliwiak GW', 'Paliwiak T2'];
+      this.kpStation.active = true;
+      this.kpStation.phase = 'APPROACHING';
+      this.kpStation.pathT = 0;
+      this.kpStation.label = kpMachines[Math.floor(Math.random() * kpMachines.length)];
+      this.kpStation.progress = 0;
+    }
+    if (this.kpStation.phase === 'APPROACHING') {
+      this.kpStation.pathT = Math.min(1, this.kpStation.pathT + dt * 0.34);
+      const pt = evalQuad({ x: 1136, y: 632 }, { x: 1052, y: 646 }, { x: 1052, y: 724 }, this.kpStation.pathT);
+      this.kpStation.truckX = pt.x;
+      this.kpStation.truckY = pt.y;
+      this.kpStation.truckAngle = pt.angle;
+      if (this.kpStation.pathT >= 1) {
+        this.kpStation.truckX = 1052;
+        this.kpStation.truckY = 724;
+        this.kpStation.truckAngle = Math.PI / 2;
+        this.kpStation.phase = 'FUELING';
+      }
+    } else if (this.kpStation.phase === 'FUELING') {
+      this.kpStation.progress += dt * 9.5;
+      if (this.kpStation.progress >= 100) {
+        this.kpStation.progress = 100;
+        this.kpStation.phase = 'LEAVING';
+        this.kpStation.pathT = 0;
+        this.kpStation.tankerUsesOnSide += 1;
+        const sideEdge = this.kpStation.activeSide === 1 ? 'e_kp_1_bay' : 'e_kp_2_bay';
+        const fullFuelOnSide = this.cars
+          .filter((c) => !c.coupledToLoco && c.edgeId === sideEdge && c.cargo === 'PALIWO_PELNE')
+          .sort((a, b) => a.dist - b.dist);
+        if (this.kpStation.tankerUsesOnSide >= 3) {
+          this.kpStation.tankerUsesOnSide = 0;
+          if (fullFuelOnSide.length > 0) {
+            fullFuelOnSide[0].cargo = 'PALIWO_PUSTE';
+            fullFuelOnSide[0].code = 'CP';
+            this.pushRadio(
+              'Komora Paliw',
+              `Po 3 paliwiakach opróżniono cysternę na KP Tor ${this.kpStation.activeSide} — gotowa do wyciągnięcia na Szyb S.`,
+              'normal'
+            );
+            this.emitHud();
+          } else {
+            this.kpStation.activeSide = this.kpStation.activeSide === 1 ? 2 : 1;
+          }
+        }
+      }
+    } else if (this.kpStation.phase === 'LEAVING') {
+      this.kpStation.pathT = Math.min(1, this.kpStation.pathT + dt * 0.36);
+      const pt = evalQuad({ x: 1052, y: 724 }, { x: 1052, y: 794 }, { x: 1136, y: 806 }, this.kpStation.pathT);
+      this.kpStation.truckX = pt.x;
+      this.kpStation.truckY = pt.y;
+      this.kpStation.truckAngle = pt.angle;
+      if (this.kpStation.pathT >= 1) {
+        this.kpStation.active = false;
+        this.kpStation.phase = 'IDLE';
+        this.kpStation.progress = 0;
+        this.kpStation.nextArrivalSec = this.elapsedSec + 18 + Math.random() * 14;
+      }
+    }
+
+    // === 2b. Droga od ODDZIAŁ/PRZEJAZD do rampy Firma (F) — Landy podjeżdżające po kontenery (postęp 0..1) ===
+    if (this.fRampLand.phase === 'IDLE' && this.elapsedSec >= this.fRampLand.nextArrivalSec) {
+      this.fRampLand.active = true;
+      this.fRampLand.phase = 'APPROACHING';
+      this.fRampLand.x = 0;
+      this.fRampLand.y = 620;
+      this.fRampLand.progress = 0;
+    }
+    if (this.fRampLand.phase === 'APPROACHING') {
+      this.fRampLand.x = Math.min(1, this.fRampLand.x + dt * 0.2);
+      if (this.fRampLand.x >= 1) {
+        this.fRampLand.x = 1;
+        this.fRampLand.phase = 'LOADING';
+      }
+    } else if (this.fRampLand.phase === 'LOADING') {
+      this.fRampLand.progress += dt * 11;
+      if (this.fRampLand.progress >= 100) {
+        this.fRampLand.progress = 100;
+        this.fRampLand.phase = 'LEAVING';
+      }
+    } else if (this.fRampLand.phase === 'LEAVING') {
+      this.fRampLand.x = Math.max(0, this.fRampLand.x - dt * 0.22);
+      if (this.fRampLand.x <= 0) {
+        this.fRampLand.active = false;
+        this.fRampLand.phase = 'IDLE';
+        this.fRampLand.progress = 0;
+        this.fRampLand.nextArrivalSec = this.elapsedSec + 20 + Math.random() * 16;
+      }
+    }
+
+    // 3. Maszyna podjeżdżająca po drodze od oddziału pod suwnicę K — TYLKO gdy dany materiał jest faktycznie na torach i oddział zadzwoni!
+    if (this.kCrane.phase === 'IDLE' && this.elapsedSec >= this.kCrane.nextArrivalSec) {
+      const excludedForK = new Set<CargoType>([
+        'PUSTY',
+        'PALIWO_PELNE',
+        'PALIWO_PUSTE',
+        'OLEJ_SILNIKOWY',
+        'OLEJ_HV',
+        'MW',
+        'KONTENER_F',
+        'LADUNEK_P',
+        'MASZYNA_WYWROT',
+        'OPONY_C',
+        'CZESCI_MASZYNY',
+        'OPONY_MASZYNY',
+        'WOZ_RZAPIE_PELNY',
+        'WOZ_RZAPIE_PUSTY',
+      ]);
+      const availableKCars = this.cars.filter(
+        (c) => !excludedForK.has(c.cargo) && !c.alreadyStored
+      );
+      if (availableKCars.length === 0) {
+        // Brak materiału na dole dla Kołyski — oddziały nie przyjeżdżają na darmo!
+        this.kCrane.nextArrivalSec = this.elapsedSec + 10;
+      } else {
+        const targetCar = availableKCars[Math.floor(Math.random() * availableKCars.length)];
+        const cargo = targetCar.cargo;
+        const dept = targetCar.department || (cargo === 'ZWIR' ? 'SKKT' : cargo === 'PIACH' ? 'KPAP' : 'G1');
+        const prefersLoader =
+          cargo === 'OBUDOWY_BLACHY' ||
+          cargo === 'OBUDOWY' ||
+          cargo === 'ROLKI' ||
+          cargo === 'KOSTKA_BETON' ||
+          cargo === 'PIACH';
+        const vehicle: 'loader' | 'truck' = prefersLoader ? 'loader' : 'truck';
+        const label =
+          vehicle === 'loader'
+            ? `Ładowarka ŁK (${dept})`
+            : `Wóz oddziałowy (${dept})`;
+
+        this.kCrane.active = true;
+        this.kCrane.phase = 'APPROACHING';
+        this.kCrane.vehicleType = vehicle;
+        this.kCrane.department = dept;
+        this.kCrane.label = label;
+        this.kCrane.cargoWanted = cargo;
+        this.kCrane.vehicleX = 0; // postęp drogi 0..1 od strony oddziału
+        this.kCrane.trolleyY = 188;
+        this.kCrane.progress = 0;
+        this.kCrane.notified = false;
+
+        // Najpierw telefon / zgłoszenie z oddziału przed przyjazdem pod Kołyskę!
+        this.pushRadio(
+          'System',
+          `Oddział ${dept}: dzwonimy po ${CARGO_CATALOG[cargo].shortLabel} — widzimy, że jest na stanie. Wysyłamy ${label} pod suwnicę Kołyski (K)!`,
+          'urgent'
+        );
         this.emitHud();
       }
+    }
+    if (this.kCrane.phase === 'APPROACHING') {
+      this.kCrane.vehicleX = Math.min(1, this.kCrane.vehicleX + dt * 0.28);
+      if (this.kCrane.vehicleX >= 1) {
+        this.kCrane.vehicleX = 1;
+        this.kCrane.phase = 'WAITING';
+        if (!this.kCrane.notified) {
+          this.kCrane.notified = true;
+          this.pushRadio(
+            'System',
+            `${this.kCrane.label} podjechała od strony oddziału pod suwnicę Kołyski (K)! Przywieź ${CARGO_CATALOG[this.kCrane.cargoWanted].shortLabel} na tor K — konwojent przeładowuje w prawo do ${
+              this.kCrane.vehicleType === 'loader' ? 'łyżki' : 'paki'
+            }.`,
+            'urgent'
+          );
+          this.emitHud();
+        }
+      }
+    } else if (this.kCrane.phase === 'WAITING' || this.kCrane.phase === 'LOADING') {
+      // Sprawdzamy, czy wagon z potrzebnym materiałem (albo dowolnym ładunkiem M) stoi pod suwnicą na torze K
+      const carAtK = this.cars.find(
+        (c) =>
+          (c.edgeId === 'e_k_tail' || c.edgeId === 'e_15_to_k') &&
+          c.cargo !== 'PUSTY' &&
+          c.cargo !== 'WOZ_RZAPIE_PUSTY' &&
+          c.cargo !== 'WOZ_RZAPIE_PELNY' &&
+          (!c.coupledToLoco || Math.abs(this.loco.speed) < 6)
+      );
+      if (carAtK) {
+        this.kCrane.phase = 'LOADING';
+        this.kCrane.progress = Math.min(100, this.kCrane.progress + dt * 16);
+        const isBulkPour = carAtK.cargo === 'ZWIR' || carAtK.cargo === 'PIACH';
+        if (isBulkPour) {
+          // Kiprowanie / wysypywanie żwiru lub piachu prosto do łyżki ŁK albo na pakę wozu!
+          this.kCrane.trolleyY = 188 + Math.min(58, (this.kCrane.progress / 100) * 58);
+          if (Math.random() < dt * 28) {
+            this.particles.push({
+              x: 244 + (Math.random() - 0.5) * 10,
+              y: 208 + (Math.random() - 0.5) * 6,
+              vx: (Math.random() - 0.5) * 16,
+              vy: 36 + Math.random() * 24,
+              life: 0,
+              maxLife: 0.7 + Math.random() * 0.3,
+              size: 2.2 + Math.random() * 1.6,
+              color: carAtK.cargo === 'ZWIR' ? (Math.random() < 0.5 ? '#94a3b8' : '#cbd5e1') : '#fde68a',
+              kind: 'dust',
+            });
+          }
+          this.konwojent.statusText = `Kipruje ${CARGO_CATALOG[carAtK.cargo].shortLabel} na K (${Math.round(
+            this.kCrane.progress
+          )}%)`;
+        } else {
+          // Ruch wózka suwnicy z toru K (x=188) nad stanowisko z drogi (x=246) i z powrotem!
+          const cyc = (this.kCrane.progress / 100) * Math.PI * 4;
+          const frac = (1 - Math.cos(cyc)) * 0.5;
+          this.kCrane.trolleyY = 188 + frac * 58;
+          this.konwojent.statusText = `Operuje suwnicą K (${Math.round(this.kCrane.progress)}%)`;
+        }
+        if (this.kCrane.progress >= 100) {
+          this.kCrane.phase = 'LEAVING';
+          this.kCrane.trolleyY = 188;
+          carAtK.cargo = 'PUSTY';
+          carAtK.code = 'WP';
+          carAtK.department = undefined;
+          this.disbursedCount += 1;
+          this.stats.earnedBudget += 125;
+          this.progress.budget += 125;
+          mineAudio.playSuccess();
+          this.pushRadio(
+            'Konwojent',
+            `Suwnica K: załadowano ${this.kCrane.label} do ${
+              this.kCrane.vehicleType === 'loader' ? 'łyżki' : 'paki'
+            }! (+125 zł, wagon pusty)`,
+            'ok'
+          );
+          this.emitHud();
+        }
+      } else {
+        this.kCrane.phase = 'WAITING';
+        this.kCrane.trolleyY += (188 - this.kCrane.trolleyY) * Math.min(1, dt * 4);
+      }
+    } else if (this.kCrane.phase === 'LEAVING') {
+      this.kCrane.vehicleX = Math.max(0, this.kCrane.vehicleX - dt * 0.32);
+      if (this.kCrane.vehicleX <= 0) {
+        this.kCrane.active = false;
+        this.kCrane.phase = 'IDLE';
+        this.kCrane.progress = 0;
+        this.kCrane.nextArrivalSec = this.elapsedSec + 28 + Math.random() * 20;
+      }
+    }
+
+    // === 3. Oddział Rząpie (R, rozjazd 7) — 4 dedykowane wozy: R → WR (losowo: tylko wyciągnięcie albo pełny cykl R→WR→R!) ===
+    if (!this.rzapActive && this.elapsedSec >= this.nextRzapEventSec) {
+      this.rzapActive = true;
+      this.rzapReturnRequired = Math.random() < 0.6;
+      this.wrTipTimer = 0;
+      this.nextRzapEventSec = this.elapsedSec + 240;
+      const rEdge = getEdge('e_7_to_r');
+      for (let idx = 0; idx < 4; idx++) {
+        this.spawnCar('e_7_to_r', Math.max(24, rEdge.length - 12 - idx * 22), 'WOZ_RZAPIE_PELNY', 'R', 'R');
+      }
+      this.orders.push({
+        id: `ord_rzap_out_${Math.floor(this.elapsedSec)}`,
+        source: 'SZYB',
+        title: this.rzapReturnRequired
+          ? 'Rząpie (R): wyciągnij 4 wozy → wywrot WR → odstaw do R'
+          : 'Rząpie (R): wyciągnij 4 wozy na wywrot WR (tylko wyciąganie)',
+        cargo: 'WOZ_RZAPIE_PELNY',
+        department: 'R',
+        count: 4,
+        completed: 0,
+        fromZone: 'R',
+        toZone: 'WR',
+        triggerAtSec: this.elapsedSec,
+        status: 'ACTIVE',
+        reward: 150,
+      });
+      this.stats.ordersTotal = this.orders.length;
+      this.pushRadio(
+        'System',
+        this.rzapReturnRequired
+          ? 'Telefon z Rząpia (R): 4 wozy pełne! Wyciągnij na wywrot WR (kiprowanie 1-2-3-4), a potem wkładamy z powrotem do R.'
+          : 'Telefon z Rząpia (R): tym razem tylko wyciągamy 4 pełne wozy na wywrot WR (bez powrotu).',
+        'urgent'
+      );
+      this.emitHud();
+    }
+
+    // Sekwencyjne kiprowanie wozów Rząpia na wywrocie WR (jeden, drugi, trzeci, czwarty!)
+    const wrCars = this.cars
+      .filter(
+        (c) =>
+          c.cargo === 'WOZ_RZAPIE_PELNY' &&
+          c.edgeId === 'e_13_to_wr' &&
+          (!c.coupledToLoco || Math.abs(this.loco.speed) < 5)
+      )
+      .sort((a, b) => a.worldX - b.worldX);
+    if (wrCars.length > 0) {
+      this.wrTipTimer += dt;
+      if (this.wrTipTimer >= 1.35) {
+        this.wrTipTimer = 0;
+        const wc = wrCars[0];
+        this.spawnSparks(wc.worldX, wc.worldY, 6, '#a8a29e');
+        if (this.rzapReturnRequired) {
+          wc.cargo = 'WOZ_RZAPIE_PUSTY';
+          wc.code = 'RP';
+        } else {
+          this.cars = this.cars.filter((c) => c.id !== wc.id);
+        }
+        const rzapOutOrd = this.orders.find((o) => o.cargo === 'WOZ_RZAPIE_PELNY' && o.status === 'ACTIVE');
+        if (rzapOutOrd) {
+          rzapOutOrd.completed = Math.min(rzapOutOrd.count, rzapOutOrd.completed + 1);
+          if (rzapOutOrd.completed >= rzapOutOrd.count) {
+            rzapOutOrd.status = 'DONE';
+            this.stats.ordersDone += 1;
+            this.stats.earnedBudget += rzapOutOrd.reward;
+            this.progress.budget += rzapOutOrd.reward;
+            mineAudio.playSuccess();
+            if (this.rzapReturnRequired) {
+              this.orders.push({
+                id: `ord_rzap_in_${Math.floor(this.elapsedSec)}`,
+                source: 'SZYB',
+                title: 'Rząpie (R): wepchnij 4 puste wozy z powrotem do R',
+                cargo: 'WOZ_RZAPIE_PUSTY',
+                department: 'R',
+                count: 4,
+                completed: 0,
+                fromZone: 'WR',
+                toZone: 'R',
+                triggerAtSec: this.elapsedSec,
+                status: 'ACTIVE',
+                reward: 140,
+              });
+              this.stats.ordersTotal = this.orders.length;
+              this.pushRadio(
+                'System',
+                'Wywrot WR: wszystkie 4 wozy wykiprowane (1-2-3-4)! Odwieź i wepchnij je z powrotem do Rząpia (R).',
+                'ok'
+              );
+            } else {
+              this.rzapActive = false;
+              this.pushRadio(
+                'System',
+                'Wywrot WR: wszystkie 4 wozy Rząpia wykiprowane i odebrane (+150 zł)!',
+                'ok'
+              );
+            }
+          }
+        }
+        this.emitHud();
+      }
+    } else {
+      this.wrTipTimer = 0;
     }
   }
 
@@ -2940,14 +4053,16 @@ export class MineGameEngine {
   private findMatchingOrder(car: RailCar): ShiftOrder | null {
     for (const ord of this.orders) {
       if (ord.status !== 'ACTIVE') continue;
-      if (ord.source === 'WYWROT') continue;
       const zone = ZONE_MAP[ord.toZone];
       if (!zone) continue;
-      // Puste jednostki na szyb S zdajemy wyłącznie od góry/lewej strony (e_s_shaft_in)
+      // Puste jednostki oraz części/opony z Wydawki na szyb S zdajemy od góry/lewej strony (e_s_shaft_in)
       if (ord.toZone === 'S') {
         if (ord.cargo === car.cargo && car.edgeId === 'e_s_shaft_in') {
           return ord;
         }
+        continue;
+      }
+      if (ord.toZone === 'KP' && car.alreadyStored) {
         continue;
       }
       if (ord.cargo === car.cargo && zone.edges.includes(car.edgeId)) {
@@ -2958,14 +4073,29 @@ export class MineGameEngine {
   }
 
   private completeDelivery(car: RailCar, ord: ShiftOrder): void {
-    // Usuń wagon z torowiska (wyjechał szybem lub został rozładowany na strefie!)
+    // W Komorze Paliw (KP) wstawiona pełna cysterna ZOSTAJE na torze (nie znika!) i jest gotowa do tankowania.
+    // Na Wydawce (W) opony dla mechanicznych (OPONY_C) są rozładowywane przez załogę i platforma zostaje PUSTA!
+    const keepInKp = ord.toZone === 'KP';
+    const unloadAtW = ord.toZone === 'W' && car.cargo === 'OPONY_C';
     const wasFrontCoupled = car.coupledToLoco && car.slotIndex < 0;
     const lostFrontGap = wasFrontCoupled
       ? car.slotIndex === -1 && this.getFrontCoupledCars().length === 1
         ? LOCO_CAR_SPACING
         : CAR_SPACING
       : 0;
-    this.cars = this.cars.filter((c) => c.id !== car.id);
+    if (keepInKp) {
+      car.coupledToLoco = false;
+      car.slotIndex = 0;
+      car.rollSpeed = 0;
+      car.alreadyStored = true;
+    } else if (unloadAtW) {
+      car.cargo = 'PUSTY';
+      car.code = 'WW';
+      car.department = undefined;
+    } else {
+      // Usuń wagon z torowiska (wyjechał szybem, wszedł do KMW/R lub został rozładowany na strefie!)
+      this.cars = this.cars.filter((c) => c.id !== car.id);
+    }
     if (wasFrontCoupled) {
       this.spineLeadS = Math.max(0, this.spineLeadS - lostFrontGap);
     }
@@ -2975,6 +4105,7 @@ export class MineGameEngine {
 
     ord.completed += 1;
     this.stats.carsDelivered += 1;
+    this.disbursedCount += 1;
     if (ord.source === 'KP') this.stats.fuelExchanged += 1;
 
     if (ord.completed >= ord.count) {
@@ -2985,11 +4116,20 @@ export class MineGameEngine {
       this.stats.earnedBudget += earned;
       this.progress.budget += earned;
       mineAudio.playSuccess();
+      const kmwMsg =
+        ord.toZone === 'KMW'
+          ? `Kontener MW wciągnięty do komory KMW (+${earned} zł) — możesz wyjeżdżać!`
+          : ord.toZone === 'R'
+          ? `Wozy Rząpia (R) przyjęte z powrotem do komory (+${earned} zł) — możesz wyjeżdżać!`
+          : `Odebrano ${CARGO_CATALOG[car.cargo].shortLabel} na ${ord.toZone} (+${earned} zł)${
+              penalty > 0 ? ' — ubytek po rozsypaniu.' : '.'
+            }`;
+      if (ord.toZone === 'R') {
+        this.rzapActive = false;
+      }
       this.pushRadio(
-        ord.source === 'KP' ? 'Komora Paliw' : 'Szybowy',
-        `Odebrano ${CARGO_CATALOG[car.cargo].shortLabel} na ${ord.toZone} (+${earned} zł)${
-          penalty > 0 ? ' — ubytek po rozsypaniu.' : '.'
-        }`,
+        ord.source === 'KP' ? 'Komora Paliw' : ord.toZone === 'KMW' || ord.toZone === 'R' ? 'System' : 'Szybowy',
+        kmwMsg,
         'ok'
       );
       this.spawnSparks(car.worldX, car.worldY, 10, '#10b981');
@@ -3033,9 +4173,21 @@ export class MineGameEngine {
   }
 
   private finishShift(): void {
-    this.phase = 'SHIFT_SUMMARY';
+    if (QUICK_START_MAP) {
+      mineAudio.playShaftBell();
+      this.finalizeShiftSummary();
+      return;
+    }
+    // Na koniec zmiany najpierw podpisujemy zdanie sprawnej maszyny w Książce Pracy Maszyny
+    this.phase = 'LOGBOOK_END';
     mineAudio.updateEngine(0, false);
     mineAudio.playShaftBell();
+    this.emitHud();
+  }
+
+  private finalizeShiftSummary(): void {
+    this.phase = 'SHIFT_SUMMARY';
+    mineAudio.updateEngine(0, false);
 
     // Bonus za dobrą zmianę
     const bonus = Math.max(0, this.stats.ordersDone * 25 - this.stats.switchFaults * 20 - this.stats.spills * 15);
@@ -3068,6 +4220,8 @@ export class MineGameEngine {
       S: 0,
       KP: 0,
       Z: 0,
+      R: 0,
+      WR: 0,
     };
     for (const c of this.cars) {
       const e = getEdge(c.edgeId);
@@ -3085,10 +4239,14 @@ export class MineGameEngine {
       phase: this.phase,
       elapsedSec: this.elapsedSec,
       durationSec: this.durationSec,
+      shiftClockStr: this.getShiftClockStr(),
+      peopleTransportActive: this.isPeopleTransportActive(),
+      operatorSignature: this.progress.operatorSignature || '',
       shiftNumber: this.progress.shiftNumber,
       budget: this.progress.budget,
       notch: this.loco.notch,
       speedKmh: Math.round((Math.abs(this.loco.speed) / 64) * 18),
+      derailed: !!this.loco.derailed,
       fuel: this.loco.fuel,
       maxFuel: this.loco.maxFuel,
       coupledCars: this.getCoupledCars().map((c) => ({
@@ -3116,6 +4274,7 @@ export class MineGameEngine {
           id: def.id,
           label: def.label,
           resistance: s.resistance,
+          dust: Math.round(s.dust),
           state: s.state,
           locked: s.locked,
           pullsDone: s.pullsDone,
@@ -3136,6 +4295,23 @@ export class MineGameEngine {
       kpGate2Open: this.kpGateOpen.kp_gate_2,
       crossingOpen: this.crossingOpen,
       initialTrackSummary,
+      materialLog: this.materialLog.slice(0, 40),
+      disbursedCount: this.disbursedCount,
+      stockSummary: Array.from(
+        this.cars.reduce((acc, c) => {
+          const entry = acc.get(c.cargo) || { cargo: c.cargo, count: 0, departments: new Set<string>() };
+          entry.count += 1;
+          if (c.department) entry.departments.add(c.department);
+          acc.set(c.cargo, entry);
+          return acc;
+        }, new Map<CargoType, { cargo: CargoType; count: number; departments: Set<string> }>())
+      )
+        .map(([, v]) => ({ cargo: v.cargo, count: v.count, departments: Array.from(v.departments) }))
+        .sort((a, b) => b.count - a.count),
+      shaftQueueCount: this.shaftQueue.length,
+      chainMode: this.chainMode,
+      chainCarId: this.chainCarId,
+      chainFineRisk: Math.round(this.chainFineRisk),
       selectedDurationMin: this.selectedDurationMin,
       history: [...this.progress.history],
       bestScore: this.progress.bestScore,
