@@ -358,12 +358,12 @@ export class MineGameEngine {
       { cargo: 'PIACH', code: 'PI', dept: 'KPAP' },
     ];
     const slotChoices: { edgeId: string; frac: number }[] = [
-      { edgeId: 'e_6_to_10', frac: 0.35 },
-      { edgeId: 'e_6_to_10', frac: 0.7 },
-      { edgeId: 'e_m_top_1', frac: 0.5 },
-      { edgeId: 'e_7_to_9', frac: 0.45 },
-      { edgeId: 'e_9_to_11', frac: 0.5 },
-      { edgeId: 'e_m_low_1', frac: 0.55 },
+      { edgeId: 'e_6_to_10', frac: 0.28 },
+      { edgeId: 'e_6_to_10', frac: 0.72 },
+      { edgeId: 'e_m_top_1', frac: 0.28 },
+      { edgeId: 'e_m_top_1', frac: 0.72 },
+      { edgeId: 'e_15_to_buf', frac: 0.35 },
+      { edgeId: 'e_15_to_buf', frac: 0.72 },
     ];
     const matCount = 2 + Math.floor(Math.random() * 2); // 2–3 jednostki na składzie M po zmianie II
     const shiftedMats: string[] = [];
@@ -991,6 +991,21 @@ export class MineGameEngine {
     mineAudio.unlock();
     this.setupWorldForShift();
     this.phase = this.logbookEnabled ? 'LOGBOOK_START' : 'PLAYING';
+    this.emitHud();
+  }
+
+  public advanceTwoDays(): void {
+    mineAudio.unlock();
+    this.progress.shiftNumber += 6; // 2 dni × 3 zmiany
+    saveProgress(this.progress);
+    this.setupWorldForShift();
+    this.phase = this.logbookEnabled ? 'LOGBOOK_START' : 'PLAYING';
+    mineAudio.playShaftBell();
+    this.pushRadio(
+      'System',
+      `Przeskoczono +2 dni (teraz zmiana nr ${this.progress.shiftNumber}). Przejęto nowy losowy stan torów od zmian II, III i IV!`,
+      'ok'
+    );
     this.emitHud();
   }
 

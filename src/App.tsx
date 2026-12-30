@@ -505,6 +505,13 @@ export default function App() {
                 <span>Warsztat</span>
               </button>
               <button
+                onClick={() => engine?.advanceTwoDays()}
+                title="Przeskocz 2 dni do przodu (+6 zmian) i zobacz nowy losowy stan po poprzednich zmianach"
+                className="h-8 px-2.5 bg-[#161e2b] hover:bg-[#232f42] border border-[#2a364a] text-[#fde047] text-xs whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                +2 dni
+              </button>
+              <button
                 onClick={() => engine?.toggleLogbookEnabled()}
                 title="Włącz lub wyłącz wypisywanie Książki Pracy Maszyny (OC) na starcie i końcu zmiany"
                 className={`h-8 px-2.5 text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer border ${
