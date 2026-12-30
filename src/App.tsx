@@ -723,7 +723,9 @@ export default function App() {
               shiftNumber={hud.shiftNumber}
               clockStr="06:00"
               defaultSignature={hud.operatorSignature}
+              previousShifts={hud.previousShifts}
               onSubmit={(sig) => engine?.submitStartLogbook(sig)}
+              onReroll={() => engine?.rerollNewShift()}
               onSkip={() => engine?.skipLogbook(false)}
               onDisable={() => engine?.skipLogbook(true)}
             />

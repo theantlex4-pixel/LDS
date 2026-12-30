@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import { CheckSquare, ClipboardList, PenTool } from 'lucide-react';
+import { PreviousShiftSummary } from '../game/types';
 
 interface MachineLogbookModalProps {
   mode: 'start' | 'end';
   shiftNumber: number;
   clockStr: string;
   defaultSignature: string;
+  previousShifts?: PreviousShiftSummary[];
   onSubmit: (signature: string) => void;
+  onReroll?: () => void;
   onSkip?: () => void;
   onDisable?: () => void;
 }
@@ -29,7 +32,9 @@ export function MachineLogbookModal({
   shiftNumber,
   clockStr,
   defaultSignature,
+  previousShifts,
   onSubmit,
+  onReroll,
   onSkip,
   onDisable,
 }: MachineLogbookModalProps) {
@@ -68,11 +73,39 @@ export function MachineLogbookModal({
         <h2 className="font-display text-3xl font-bold text-[#f8fafc] mb-2">
           {mode === 'start' ? 'Wpis rozpoczęcia zmiany (OC)' : 'Wpis zakończenia zmiany'}
         </h2>
-        <p className="text-xs text-[#94a3b8] mb-4 leading-relaxed">
+        <p className="text-xs text-[#94a3b8] mb-3 leading-relaxed">
           {mode === 'start'
             ? 'Przed ruszeniem z Zajezdni (Z) o 06:00 wykonaj obsługę codzienną (OC) lokomotywy LDS i potwierdź wpis własnym podpisem. Pamiętaj: do 08:00 na szybie S trwają jazdy ludzi.'
             : 'Przed zejściem ze zmiany potwierdź zdanie sprawnej maszyny LDS i złóż podpis końcowy w książce pracy.'}
         </p>
+
+        {mode === 'start' && previousShifts && previousShifts.length > 0 && (
+          <div className="mb-4 p-3 bg-[#090c11] border border-[#243044] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#38bdf8]">
+                Zdanie poprzednich zmian (II, III, IV)
+              </div>
+              {onReroll && (
+                <button
+                  type="button"
+                  onClick={onReroll}
+                  className="px-2 py-0.5 bg-[#161e2b] hover:bg-[#232f42] border border-[#2a364a] text-[10px] text-[#fde047] cursor-pointer"
+                >
+                  Losuj inną zmianę
+                </button>
+              )}
+            </div>
+            {previousShifts.map((ps) => (
+              <div key={ps.shiftLabel} className="text-[11px] leading-snug text-[#cbd5e1]">
+                <span className="font-semibold text-[#fde047]">{ps.shiftLabel}</span>{' '}
+                <span className="text-[#64748b]">
+                  ({ps.operator} / {ps.konwojent})
+                </span>
+                : {ps.summary}
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="space-y-2 mb-4">
           {items.map((item) => {

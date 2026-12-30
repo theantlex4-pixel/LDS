@@ -404,6 +404,13 @@ export interface MaterialLogEntry {
   manual?: boolean;
 }
 
+export interface PreviousShiftSummary {
+  shiftLabel: string;
+  operator: string;
+  konwojent: string;
+  summary: string;
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   elapsedSec: number;
@@ -412,6 +419,7 @@ export interface HudSnapshot {
   peopleTransportActive: boolean;
   operatorSignature: string;
   logbookEnabled: boolean;
+  previousShifts: PreviousShiftSummary[];
   shiftNumber: number;
   budget: number;
   notch: -3 | -2 | -1 | 0 | 1 | 2 | 3;

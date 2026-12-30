@@ -31,6 +31,7 @@ import {
   Operator,
   Particle,
   PersistentProgress,
+  PreviousShiftSummary,
   RadioMessage,
   RailCar,
   ShiftOrder,
@@ -185,6 +186,9 @@ export class MineGameEngine {
   private rzapReturnRequired = true;
   private wrTipTimer = 0;
 
+  /** Podsumowanie losowych zmian II, III i IV przed naszym przyjściem na I zmianę (06:00) */
+  public previousShifts: PreviousShiftSummary[] = [];
+
   /** Książka Materiałów: ewidencja zjazdów z szybu + licznik „Wydał” */
   public materialLog: MaterialLogEntry[] = [];
   public disbursedCount = 0;
@@ -309,6 +313,187 @@ export class MineGameEngine {
       repairsMade: 0,
       earnedBudget: 0,
     };
+  }
+
+  private simulatePreviousShifts(): void {
+    const operators = [
+      'Marek Kowalski',
+      'Tomasz Nowak',
+      'Piotr Zieliński',
+      'Łukasz Wójcik',
+      'Grzegorz Kamiński',
+      'Krzysztof Mazur',
+      'Andrzej Dąbrowski',
+      'Rafał Krawczyk',
+    ];
+    const konwojenci = [
+      'Paweł Wiśniewski',
+      'Bartek Lewandowski',
+      'Dawid Szymański',
+      'Kamil Woźniak',
+      'Michał Kozłowski',
+      'Marcin Jankowski',
+      'Damian Wojciechowski',
+      'Jakub Kwiatkowski',
+    ];
+    const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
+    const op2 = pick(operators);
+    const kon2 = pick(konwojenci);
+    const op3 = pick(operators.filter((n) => n !== op2));
+    const kon3 = pick(konwojenci.filter((n) => n !== kon2));
+    const op4 = pick(operators.filter((n) => n !== op2 && n !== op3));
+    const kon4 = pick(konwojenci.filter((n) => n !== kon2 && n !== kon3));
+
+    // --- ZMIANA II (14:00–22:00): zjazdy i odstawienie materiałów na tory składu M ---
+    const matPool: { cargo: CargoType; code: string; dept: string }[] = [
+      { cargo: 'KASZTY', code: 'DR', dept: 'G1' },
+      { cargo: 'OBUDOWY_BLACHY', code: 'OB', dept: 'G2' },
+      { cargo: 'KLEJ', code: 'KL', dept: 'G6' },
+      { cargo: 'ROLKI', code: 'RL', dept: 'T1' },
+      { cargo: 'GUMY', code: 'GM', dept: 'T2' },
+      { cargo: 'STOJAKI', code: 'ST', dept: 'GA' }, // Podsadzka bez żwiru/piachu!
+      { cargo: 'KOSTKA_BETON', code: 'KB', dept: 'GA' },
+      { cargo: 'RURY_GW', code: 'RR', dept: 'GW' },
+      { cargo: 'ZWIR', code: 'ZW', dept: 'SKKT' },
+      { cargo: 'PIACH', code: 'PI', dept: 'KPAP' },
+    ];
+    const slotChoices: { edgeId: string; frac: number }[] = [
+      { edgeId: 'e_6_to_10', frac: 0.35 },
+      { edgeId: 'e_6_to_10', frac: 0.7 },
+      { edgeId: 'e_m_top_1', frac: 0.5 },
+      { edgeId: 'e_7_to_9', frac: 0.45 },
+      { edgeId: 'e_9_to_11', frac: 0.5 },
+      { edgeId: 'e_m_low_1', frac: 0.55 },
+    ];
+    const matCount = 2 + Math.floor(Math.random() * 2); // 2–3 jednostki na składzie M po zmianie II
+    const shiftedMats: string[] = [];
+    for (let i = 0; i < matCount; i++) {
+      const m = matPool.splice(Math.floor(Math.random() * matPool.length), 1)[0];
+      const sl = slotChoices.splice(Math.floor(Math.random() * slotChoices.length), 1)[0];
+      if (!m || !sl) break;
+      this.spawnCar(sl.edgeId, getEdge(sl.edgeId).length * sl.frac, m.cargo, m.code, m.dept);
+      shiftedMats.push(`${CARGO_CATALOG[m.cargo].shortLabel} (${m.dept})`);
+      this.materialLog.unshift({
+        id: `prev_log_${i}_${Date.now()}`,
+        timeStr: i === 0 ? '16:20' : i === 1 ? '18:45' : '20:10',
+        cargo: m.cargo,
+        department: m.dept,
+        count: 1,
+      });
+    }
+    const prevDisbursed = 1 + Math.floor(Math.random() * 3);
+    this.disbursedCount = prevDisbursed;
+
+    // --- ZMIANA III (22:00–06:00): obsługa Wydawki (W) ---
+    const wRoll = Math.random();
+    const wEdge = getEdge('e_w_main');
+    let wDesc = '';
+    if (wRoll < 0.4) {
+      this.spawnCar('e_w_main', wEdge.length * 0.52, 'OPONY_MASZYNY', 'OM', 'S');
+      wDesc = 'Pod Wydawką W podstawiona platforma — załadowana już oponami z maszyny (do wywozu na Szyb S).';
+    } else if (wRoll < 0.75) {
+      this.spawnCar('e_w_main', wEdge.length * 0.52, 'CZESCI_MASZYNY', 'CZ', 'S');
+      wDesc = 'Pod Wydawką W podstawiona platforma — załadowana już złomem/częściami z rozbiórki (do wywozu na Szyb S).';
+    } else {
+      this.spawnCar('e_w_main', wEdge.length * 0.52, 'PUSTY', 'WW');
+      wDesc = 'Pod Wydawką W podstawiona pusta platforma pod załadunek z kanału.';
+    }
+
+    // --- ZMIANA IV (rezerwa / noc): 4 dedykowane wozy Rząpia (R ↔ WR, NIGDY nie wyjeżdżają do góry!) ---
+    const rRoll = Math.random();
+    const rEdge = getEdge('e_7_to_r');
+    const wrEdge = getEdge('e_13_to_wr');
+    let rDesc = '';
+    this.rzapActive = true;
+    this.rzapReturnRequired = true; // stały obieg podziemny R ↔ WR
+    this.nextRzapEventSec = 320;
+    if (rRoll < 0.45) {
+      for (let idx = 0; idx < 4; idx++) {
+        this.spawnCar('e_7_to_r', Math.max(24, rEdge.length - 12 - idx * 22), 'WOZ_RZAPIE_PELNY', 'R', 'R');
+      }
+      this.orders.push({
+        id: 'ord_rzap_init_out',
+        source: 'WYWROT',
+        title: 'Rząpie (R): wyciągnij 4 pełne wozy na wywrot WR i oddaj puste',
+        cargo: 'WOZ_RZAPIE_PELNY',
+        department: 'R',
+        count: 4,
+        completed: 0,
+        fromZone: 'R',
+        toZone: 'M',
+        triggerAtSec: 0,
+        status: 'ACTIVE',
+        reward: 150,
+      });
+      rDesc = 'Rząpie (R) NIE wyciągnięte — 4 pełne wozy stoją w zatoce R (do wyciągnięcia na WR).';
+    } else if (rRoll < 0.75) {
+      for (let idx = 0; idx < 4; idx++) {
+        this.spawnCar('e_13_to_wr', Math.max(26, wrEdge.length - 20 - idx * 22), 'WOZ_RZAPIE_PELNY', 'R', 'R');
+      }
+      this.orders.push({
+        id: 'ord_rzap_init_tip',
+        source: 'WYWROT',
+        title: 'Rząpie (WR): wykipruj 4 wozy na wywrocie WR i odwieź do R',
+        cargo: 'WOZ_RZAPIE_PELNY',
+        department: 'R',
+        count: 4,
+        completed: 0,
+        fromZone: 'R',
+        toZone: 'M',
+        triggerAtSec: 0,
+        status: 'ACTIVE',
+        reward: 150,
+      });
+      rDesc = 'Wozy Rząpia (4 pełne) już wyciągnięte pod wywrot WR — czekają na wykiprowanie i powrót do R.';
+    } else {
+      for (let idx = 0; idx < 4; idx++) {
+        this.spawnCar('e_13_to_wr', Math.max(26, wrEdge.length - 20 - idx * 22), 'WOZ_RZAPIE_PUSTY', 'RP', 'R');
+      }
+      this.orders.push({
+        id: 'ord_rzap_init_back',
+        source: 'WYWROT',
+        title: 'Rząpie (R): wepchnij 4 puste wozy z WR z powrotem do R',
+        cargo: 'WOZ_RZAPIE_PUSTY',
+        department: 'R',
+        count: 4,
+        completed: 0,
+        fromZone: 'M',
+        toZone: 'R',
+        triggerAtSec: 0,
+        status: 'ACTIVE',
+        reward: 150,
+      });
+      rDesc = '4 wozy Rząpia już wykiprowane na WR — puste czekają na odwiezienie z powrotem do R.';
+    }
+
+    // Drobne realistyczne zapylenie z poprzednich zmian
+    for (const sid of DUSTY_SWITCH_IDS) {
+      const sw = this.switches[sid];
+      if (sw) {
+        sw.dust = Math.min(34, sw.dust + Math.floor(Math.random() * 14));
+      }
+    }
+
+    this.previousShifts = [
+      {
+        shiftLabel: 'Zmiana II (14:00–22:00)',
+        operator: op2,
+        konwojent: kon2,
+        summary: `Zeszły na skład M: ${shiftedMats.join(', ')}. Wydano oddziałom: ${prevDisbursed} szt.`,
+      },
+      {
+        shiftLabel: 'Zmiana III (22:00–06:00)',
+        operator: op3,
+        konwojent: kon3,
+        summary: wDesc,
+      },
+      {
+        shiftLabel: 'Zmiana IV (rezerwa)',
+        operator: op4,
+        konwojent: kon4,
+        summary: rDesc,
+      },
+    ];
   }
 
   private pushRadio(
@@ -554,8 +739,8 @@ export class MineGameEngine {
     // 4. Puste jednostki oczekują po lewej/górnej stronie przed bramą do szybu S
     this.spawnCar('e_s_left_1', getEdge('e_s_left_1').length * 0.80, 'PUSTY', 'WP');
     this.spawnCar('e_s_left_1', getEdge('e_s_left_1').length * 0.52, 'PUSTY', 'WP');
-    // 5. Jedna pusta platforma podstawiona na początek na Wydawce (W) pod załadunek z kanału
-    this.spawnCar('e_w_main', getEdge('e_w_main').length * 0.52, 'PUSTY', 'WW');
+    // 5. Symulacja losowych zmian II, III i IV (inni operatorzy i konwojenci) — zostawiają realny stan na torach!
+    this.simulatePreviousShifts();
 
     // Maszyna na kanale Wydawki W na start nieobecna (pierwsza wjedzie po kilku sekundach)
     this.wywrotMachine = {
@@ -799,6 +984,13 @@ export class MineGameEngine {
       this.skipLogbook();
       return;
     }
+    this.emitHud();
+  }
+
+  public rerollNewShift(): void {
+    mineAudio.unlock();
+    this.setupWorldForShift();
+    this.phase = this.logbookEnabled ? 'LOGBOOK_START' : 'PLAYING';
     this.emitHud();
   }
 
@@ -3967,7 +4159,7 @@ export class MineGameEngine {
     // === 3. Oddział Rząpie (R, rozjazd 7) — 4 dedykowane wozy: R → WR (losowo: tylko wyciągnięcie albo pełny cykl R→WR→R!) ===
     if (!this.rzapActive && this.elapsedSec >= this.nextRzapEventSec) {
       this.rzapActive = true;
-      this.rzapReturnRequired = Math.random() < 0.6;
+      this.rzapReturnRequired = true; // stały podziemny obieg R ↔ WR — wozy nie wyjeżdżają do góry!
       this.wrTipTimer = 0;
       this.nextRzapEventSec = this.elapsedSec + 240;
       const rEdge = getEdge('e_7_to_r');
@@ -4291,6 +4483,7 @@ export class MineGameEngine {
       peopleTransportActive: this.isPeopleTransportActive(),
       operatorSignature: this.progress.operatorSignature || '',
       logbookEnabled: this.logbookEnabled,
+      previousShifts: [...this.previousShifts],
       shiftNumber: this.progress.shiftNumber,
       budget: this.progress.budget,
       notch: this.loco.notch,
