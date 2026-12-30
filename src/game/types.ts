@@ -411,6 +411,7 @@ export interface HudSnapshot {
   shiftClockStr: string;
   peopleTransportActive: boolean;
   operatorSignature: string;
+  logbookEnabled: boolean;
   shiftNumber: number;
   budget: number;
   notch: -3 | -2 | -1 | 0 | 1 | 2 | 3;

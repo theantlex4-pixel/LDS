@@ -7,6 +7,8 @@ interface MachineLogbookModalProps {
   clockStr: string;
   defaultSignature: string;
   onSubmit: (signature: string) => void;
+  onSkip?: () => void;
+  onDisable?: () => void;
 }
 
 const START_CHECKS = [
@@ -28,6 +30,8 @@ export function MachineLogbookModal({
   clockStr,
   defaultSignature,
   onSubmit,
+  onSkip,
+  onDisable,
 }: MachineLogbookModalProps) {
   const items = mode === 'start' ? START_CHECKS : END_CHECKS;
   const [checked, setChecked] = useState<Record<string, boolean>>({});
@@ -132,6 +136,29 @@ export function MachineLogbookModal({
             ? 'Podpisz OC (06:00) i rozpocznij pracę'
             : 'Podpisz zdanie sprawnej maszyny i zakończ zmianę'}
         </button>
+
+        {(onSkip || onDisable) && (
+          <div className="flex items-center justify-between gap-2 mt-3 pt-3 border-t border-[#1e293b]">
+            {onSkip && (
+              <button
+                type="button"
+                onClick={onSkip}
+                className="px-3 py-1.5 bg-[#161e2b] hover:bg-[#232f42] text-[#cbd5e1] text-xs cursor-pointer"
+              >
+                Pomiń teraz
+              </button>
+            )}
+            {onDisable && (
+              <button
+                type="button"
+                onClick={onDisable}
+                className="px-3 py-1.5 bg-[#3f1d1d] hover:bg-[#5c2626] border border-[#7f1d1d] text-[#fecaca] text-xs cursor-pointer"
+              >
+                Wyłącz Książkę OC
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

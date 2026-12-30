@@ -504,6 +504,17 @@ export default function App() {
                 <Wrench className="w-3.5 h-3.5 text-[#eab308]" />
                 <span>Warsztat</span>
               </button>
+              <button
+                onClick={() => engine?.toggleLogbookEnabled()}
+                title="Włącz lub wyłącz wypisywanie Książki Pracy Maszyny (OC) na starcie i końcu zmiany"
+                className={`h-8 px-2.5 text-xs flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer border ${
+                  hud?.logbookEnabled
+                    ? 'bg-[#161e2b] hover:bg-[#232f42] border-[#10b981]/60 text-[#a7f3d0]'
+                    : 'bg-[#161e2b] hover:bg-[#232f42] border-[#2a364a] text-[#64748b]'
+                }`}
+              >
+                <span>OC: {hud?.logbookEnabled ? 'Wł' : 'Wył'}</span>
+              </button>
             </>
           )}
           <button
@@ -713,6 +724,8 @@ export default function App() {
               clockStr="06:00"
               defaultSignature={hud.operatorSignature}
               onSubmit={(sig) => engine?.submitStartLogbook(sig)}
+              onSkip={() => engine?.skipLogbook(false)}
+              onDisable={() => engine?.skipLogbook(true)}
             />
           )}
 
@@ -724,6 +737,8 @@ export default function App() {
               clockStr={hud.shiftClockStr}
               defaultSignature={hud.operatorSignature}
               onSubmit={(sig) => engine?.submitEndLogbook(sig)}
+              onSkip={() => engine?.skipLogbook(false)}
+              onDisable={() => engine?.skipLogbook(true)}
             />
           )}
 

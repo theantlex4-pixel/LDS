@@ -101,12 +101,23 @@ function formatClock(sec: number): string {
   return `${mm}:${ss}`;
 }
 
-/** Tryb szybkiego testowania: od razu otwiera mapę bez ekranu startowego i książki OC */
-const QUICK_START_MAP = true;
+/** Klucz zapisu przełącznika Książki Pracy Maszyny (OC) */
+const LOGBOOK_ENABLED_KEY = 'lds_logbook_enabled';
+
+function loadLogbookEnabled(): boolean {
+  try {
+    const val = localStorage.getItem(LOGBOOK_ENABLED_KEY);
+    if (val === '0' || val === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return true; // domyślnie włączona od początku zmiany (z przyciskiem wyłączenia!)
+}
 
 export class MineGameEngine {
   public phase: GamePhase = 'TITLE_MENU';
   public progress: PersistentProgress;
+  public logbookEnabled: boolean = loadLogbookEnabled();
   public selectedDurationMin = 12;
 
   public elapsedSec = 0;
@@ -276,8 +287,11 @@ export class MineGameEngine {
     this.onHudUpdate = onHudUpdate;
     this.progress = loadProgress();
     this.setupWorldForShift();
-    if (MAP_BUILD_MODE || QUICK_START_MAP) {
+    if (MAP_BUILD_MODE || !this.logbookEnabled) {
       this.phase = 'PLAYING';
+    } else {
+      // Domyślnie od razu otwieramy Książkę Pracy Maszyny (OC o 06:00) z możliwością wyłączenia!
+      this.phase = 'LOGBOOK_START';
     }
   }
 
@@ -763,7 +777,7 @@ export class MineGameEngine {
     if (this.phase === 'TITLE_MENU') {
       this.setupWorldForShift();
     }
-    if (QUICK_START_MAP) {
+    if (!this.logbookEnabled) {
       this.phase = 'PLAYING';
       mineAudio.playShaftBell();
       this.emitHud();
@@ -772,6 +786,40 @@ export class MineGameEngine {
     // Najpierw o 06:00 operator wypełnia Książkę Pracy Maszyny (OC + podpis)
     this.phase = 'LOGBOOK_START';
     this.emitHud();
+  }
+
+  public toggleLogbookEnabled(): void {
+    this.logbookEnabled = !this.logbookEnabled;
+    try {
+      localStorage.setItem(LOGBOOK_ENABLED_KEY, this.logbookEnabled ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+    if (!this.logbookEnabled && (this.phase === 'LOGBOOK_START' || this.phase === 'LOGBOOK_END')) {
+      this.skipLogbook();
+      return;
+    }
+    this.emitHud();
+  }
+
+  public skipLogbook(disablePermanently = false): void {
+    mineAudio.unlock();
+    if (disablePermanently) {
+      this.logbookEnabled = false;
+      try {
+        localStorage.setItem(LOGBOOK_ENABLED_KEY, '0');
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (this.phase === 'LOGBOOK_START') {
+      this.phase = 'PLAYING';
+      mineAudio.playShaftBell();
+      this.emitHud();
+    } else if (this.phase === 'LOGBOOK_END') {
+      mineAudio.playShaftBell();
+      this.finalizeShiftSummary();
+    }
   }
 
   public submitStartLogbook(signature: string): void {
@@ -4173,7 +4221,7 @@ export class MineGameEngine {
   }
 
   private finishShift(): void {
-    if (QUICK_START_MAP) {
+    if (!this.logbookEnabled) {
       mineAudio.playShaftBell();
       this.finalizeShiftSummary();
       return;
@@ -4242,6 +4290,7 @@ export class MineGameEngine {
       shiftClockStr: this.getShiftClockStr(),
       peopleTransportActive: this.isPeopleTransportActive(),
       operatorSignature: this.progress.operatorSignature || '',
+      logbookEnabled: this.logbookEnabled,
       shiftNumber: this.progress.shiftNumber,
       budget: this.progress.budget,
       notch: this.loco.notch,
